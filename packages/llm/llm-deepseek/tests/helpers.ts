@@ -49,12 +49,13 @@ export function adapter(config: Config = {}, dependencies: Partial<DeepSeekAdapt
 }
 /**
  * Loopback Messages endpoint recording each model request.
- * @param reply - answers each Messages request.
+ * @param reply - answers each Messages request; receives the request already recorded, so a
+ * reply can reject a body the way a provider would.
  * @param listing - JSON body served for `GET /models`; omission leaves that request unanswered like any other.
  * @returns the endpoint base URL, recorded requests, and teardown.
  */
 export async function server(
-  reply: (response: ServerResponse, count: number) => void = response => response.end(sse(textEvents)),
+  reply: (response: ServerResponse, count: number, body: Record<string, unknown>) => void = response => response.end(sse(textEvents)),
   listing?: unknown,
 ) {
   const requests: { path: string; headers: IncomingHttpHeaders; body: Record<string, unknown> }[] = []
@@ -69,9 +70,10 @@ export async function server(
     }
     const parts: Buffer[] = []
     for await (const part of request as AsyncIterable<Buffer>) parts.push(part)
-    requests.push({ path: request.url!, headers: request.headers, body: object(JSON.parse(Buffer.concat(parts).toString())) })
+    const recorded = object(JSON.parse(Buffer.concat(parts).toString()))
+    requests.push({ path: request.url!, headers: request.headers, body: recorded })
     response.setHeader('content-type', 'text/event-stream')
-    reply(response, requests.length)
+    reply(response, requests.length, recorded)
   }
   http.listen(0, '127.0.0.1')
   await once(http, 'listening')

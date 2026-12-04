@@ -132,6 +132,13 @@ export function serialize(
   for (const message of messages) {
     if (message.role === 'assistant') {
       const calls = message.content.filter(block => block.type === 'tool_use')
+      // Messages closes an assistant turn with its tool_use blocks, so the next message's
+      // tool_result is immediately adjacent. Other protocols store text after the tool-call and
+      // the same-role merge above can also leave text behind it; reorder the wire body only, and
+      // keep thinking first so the durable content another adapter wrote stays unchanged.
+      if (calls.length > 0) message.content = [...message.content.filter(block => block.type !== 'tool_use'), ...calls]
+      /* v8 ignore next -- the same-role merge above admits no adjacent assistant wire messages, so pending is always empty here. */
+      if (pending.size > 0) throw new LlmError('DeepSeek Messages tool calls need immediate results', 'INVALID_REQUEST')
       pending = new Set(calls.map(block => block.id))
       if (pending.size !== calls.length) throw new LlmError('DeepSeek Messages duplicate tool call id', 'INVALID_REQUEST')
     } else if (message.role === 'user') {
