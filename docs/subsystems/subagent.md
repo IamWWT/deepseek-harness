@@ -564,6 +564,13 @@ rootOf(caller: Agent): Agent
 capacityOf(caller: Agent): SubagentCapacity
 
 /**
+ * Observe a live tree member's delegation progress.
+ * @param caller - exact live root or resident tree member.
+ * @returns outstanding live descendants and whether its conclusion is final.
+ */
+progressOf(caller: Agent): SubagentProgress
+
+/**
  * Report the model-facing names of a live tree member and its direct creator.
  * The root is `lead`; a descendant is the slash-separated path of names from
  * the root, or its Session id when it or a creator below the root has no name.
@@ -759,6 +766,27 @@ A published child settled. Scope-filtered dispatch uses the same subagent tree-r
  * @mode emit
  */
 'subagent/end'(this: Scoped<SubagentRuntime>, info: SubagentRunEndInfo): void
+```
+
+Types: [Scoped](scope.md)
+
+Source: [`packages/subagent/subagent/src/index.ts`](../../packages/subagent/subagent/src/index.ts)
+
+<a id="subagentlate-settlement-orphaned--emit"></a>
+
+#### `subagent/late-settlement-orphaned` — emit
+
+A settled child's result had no live recipient: its direct creator settled and every ancestor above it is gone. Published instead of silently dropping the result, so a superseded conclusion stays observable.
+
+```ts cordis-catalog
+/**
+ * A settled child's result had no live recipient: its direct creator settled
+ * and every ancestor above it is gone. Published instead of silently
+ * dropping the result, so a superseded conclusion stays observable.
+ * @param info - the orphaned child, its dead ancestry, and its closing summary.
+ * @mode emit
+ */
+'subagent/late-settlement-orphaned'(this: Scoped<SubagentRuntime>, info: SubagentOrphanedSettlement): void
 ```
 
 Types: [Scoped](scope.md)
