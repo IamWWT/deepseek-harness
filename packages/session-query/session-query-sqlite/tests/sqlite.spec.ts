@@ -1165,6 +1165,48 @@ describe('SQLite reconciliation and source lifecycle', () => {
     expect(TestPersistence.reads.get(durable.id)).toBe(1)
   })
 
+  it('returns the committed prefix when a source read outruns the index budget', async () => {
+    // The neighbouring budget test spends a zero budget; this one spends a
+    // positive budget on work that genuinely takes longer than it, which is the
+    // shape of the real cold index. If the budget were not enforced, this call
+    // would keep reading every source and only stop at the tool's declared
+    // deadline, which the model experiences as a timeout.
+    const newest = header('budget-slow', 20)
+    const older = header('budget-older', 10)
+    TestPersistence.reset([
+      { meta: older, events: messageEvents('older needle') },
+      { meta: newest, events: messageEvents('slow needle') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    // Warm-up reads newest first and the fake clears this effect after one read,
+    // so exactly one read can overspend: the overshoot is one in-flight read.
+    TestPersistence.readEffect = () => new Promise<void>((resolve) => {
+      setTimeout(resolve, 250)
+    })
+    const budgetMs = 100
+    const started = Date.now()
+    const budgeted = await ctx.sessionQuery.searchSessions({ query: 'needle' }, { indexBudgetMs: budgetMs })
+    const elapsed = Date.now() - started
+
+    // It answers instead of failing, well inside the declared tool deadline.
+    expect(elapsed).toBeGreaterThanOrEqual(250)
+    expect(elapsed).toBeLessThan(2_000)
+    // And it says its coverage is incomplete rather than "no matches".
+    expect(budgeted.partial).toBe(true)
+    // The read that overspent the budget itself ran; the budget was then checked
+    // before the second source, so the overshoot stopped there.
+    expect(TestPersistence.reads.get(newest.id)).toBe(1)
+    expect(TestPersistence.reads.has(older.id)).toBe(false)
+
+    // The read that did run was committed, so the next call resumes from it.
+    const resumed = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(resumed.items.map(item => item.header.id).sort()).toEqual([older.id, newest.id].sort())
+    expect('partial' in resumed).toBe(false)
+    expect(TestPersistence.reads.get(older.id)).toBe(1)
+  })
+
   it('scopes within-session warm-up to the target session and its own filters', async () => {
     const target = header('event-target', 10, { cwd: '/work' })
     const sibling = header('event-sibling', 20, { cwd: '/work' })
