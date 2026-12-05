@@ -7,6 +7,7 @@ import { en, zh } from '@deepseek-ai/dsh-client-ui-conversation/src/client/local
 import { en as commonEn } from '@deepseek-ai/dsh-client-locale/src/locales/en.ts'
 import { zh as commonZh } from '@deepseek-ai/dsh-client-locale/src/locales/zh.ts'
 import { statusLine } from '@deepseek-ai/dsh-tool-jobs/src/render.ts'
+import { SEARCH_TITLE_READ_LIMIT } from '@deepseek-ai/dsh-tool-session-query/src/budget.ts'
 import { presentation } from '@deepseek-ai/dsh-tool-session-query/src/presentation.ts'
 import { renderList, renderRead, renderSpawn } from '@deepseek-ai/dsh-tool-terminal/src/render.ts'
 import { formatSpillNotice } from '@deepseek-ai/dsh-spill-policy/notice'
@@ -14,6 +15,7 @@ import { detailBadge, detailJson, detailList, detailRecord, inspectionItems, non
 import { detailsCardModel } from '../src/client/tool/models/details-card-model.ts'
 import type { SpillLocator } from '@deepseek-ai/dsh-spill'
 import { brandString } from '@deepseek-ai/dsh-brand'
+import type { SessionId } from '@deepseek-ai/dsh-session'
 import { PartialArguments } from '@deepseek-ai/dsh-util-values'
 
 const t = makeTranslate(en, commonEn)
@@ -24,6 +26,25 @@ function output(name: string, text: string, args: Record<string, unknown> = {}):
     name, args: PartialArguments.fromText(JSON.stringify(args)),
     call: { name, argsRaw: JSON.stringify(args) }, content: [{ type: 'text', text }], isError: false, subCalls: [],
   }
+}
+
+/** One graded session-search hit as the producer renders it. */
+type RenderedHit = Parameters<typeof presentation.formatSessionSearch>[0]['items'][number]
+
+function renderedHit(index: number): RenderedHit {
+  return {
+    header: { id: `hit-${index}`, createdAt: 1_000, isSeeded: false },
+    live: true,
+    persisted: false,
+    bestMatch: {
+      sessionId: `hit-${index}`,
+      seq: index,
+      type: 'user/message',
+      time: 2_000,
+      surface: 'current',
+      snippet: `snippet ${index}`,
+    },
+  } as unknown as RenderedHit
 }
 
 function details(name: string, text: string, args: Record<string, unknown> = {}) {
@@ -270,16 +291,19 @@ describe('inspection detail adapters', () => {
     const titles = new Map([
       ['s1' as never, title], ['s2' as never, { text: 'Child' }], ['s3' as never, { text: 'Grandchild' }],
     ]) as Parameters<typeof presentation.formatSessionSearch>[1]
-    const sessionSearch = presentation.formatSessionSearch({ items: [hit as never], capped: true }, titles, new Set())
+    const sessionSearch = presentation.formatSessionSearch(
+      { items: [hit as never], capped: true, partial: false, skippedUnreadable: 0 }, titles, new Set(), SEARCH_TITLE_READ_LIMIT,
+    )
     expect(details('session_search', sessionSearch)?.items[0]).toMatchObject({ title: 'Session one', subtitle: 's1', description: 'needle' })
     const eventSearch = presentation.formatEventSearch(
       's1' as never, title,
-      { items: [{ sessionId: 's1' as never, seq: 2 as never, type: 'tool/call', time: 2_000, surface: 'current', snippet: 'needle' }], capped: false },
+      { items: [{ sessionId: 's1' as never, seq: 2 as never, type: 'tool/call', time: 2_000, surface: 'current', snippet: 'needle' }], capped: false, partial: false, skippedUnreadable: 0 },
     )
     expect(details('session_event_search', eventSearch)?.items[0]?.title).toBe('needle')
     const trace = presentation.formatSessionTrace(
       { target: session as never, ancestors: [], descendants: [], complete: true, root: session as never } as never,
-      [], false, [{ record: sessionRecord('s2', true, true) as never, descendants: [{ record: sessionRecord('s3', true, true) as never, descendants: [] }] }], titles,
+      [], false, [{ record: sessionRecord('s2', true, true) as never, descendants: [{ record: sessionRecord('s3', true, true) as never, descendants: [] }] }],
+      titles, SEARCH_TITLE_READ_LIMIT,
     )
     const traceItems = details('session_trace', trace)?.items
     expect(traceItems).toHaveLength(3)
@@ -306,8 +330,96 @@ describe('inspection detail adapters', () => {
       },
     )
     expect(details('session_event_read', eventRead)?.items[0]?.title).toBe('tool/call')
-    expect(details('session_search', 'No prior session matches found.')?.summary).toBe('0 matches')
-    expect(details('session_event_search', 'Session s1 — Session one\n\nNo prior event matches found.')?.summary).toBe('0 matches')
+    // Feed the producer's real rendering, not a hand-written sentence: the
+    // answer trailer is part of every session-search answer.
+    const emptyTitles = new Map<never, never>()
+    expect(details('session_search', presentation.formatSessionSearch(
+      { items: [], capped: false, partial: false, skippedUnreadable: 0 }, emptyTitles as never, new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))?.summary).toBe('0 matches')
+    expect(details('session_search', presentation.formatSessionSearch(
+      { items: [], capped: false, partial: true, skippedUnreadable: 0 }, emptyTitles as never, new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))?.summary).toBe('0 matches')
+    expect(details('session_event_search', presentation.formatEventSearch(
+      brandString<SessionId>('s1'), { text: 'Session one' }, { items: [], capped: false, partial: false, skippedUnreadable: 0 },
+    ))?.summary).toBe('0 matches')
+  })
+
+  it('keeps the answer trailer out of hit rows and snippets', () => {
+    type SearchArgs = Parameters<typeof presentation.formatSessionSearch>
+    const collection = {
+      items: [renderedHit(1), renderedHit(2)],
+      capped: false,
+      partial: true,
+      skippedUnreadable: 0,
+    } as unknown as SearchArgs[0]
+    const titles = new Map([
+      ['hit-1', { text: 'title hit-1' }],
+      ['hit-2', { text: 'title hit-2' }],
+    ]) as unknown as SearchArgs[1]
+
+    const partial = details('session_search', presentation.formatSessionSearch(
+      collection, titles, new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))
+    expect(partial?.items).toHaveLength(2)
+    expect(partial?.items[1]?.description).toBe('snippet 2')
+    expect(JSON.stringify(partial)).not.toContain('titles_read')
+    expect(JSON.stringify(partial)).not.toContain('partial:')
+
+    const capped = details('session_search', presentation.formatSessionSearch(
+      { ...collection, capped: true, partial: false }, titles, new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))
+    expect(capped?.caption).toBeDefined()
+    expect(capped?.items[1]?.description).toBe('snippet 2')
+    expect(JSON.stringify(capped)).not.toContain('titles_read')
+  })
+
+  it('keeps the skipped-source note out of the last snippet and out of an empty summary', () => {
+    const titles = new Map([
+      ['hit-1', { text: 'title hit-1' }],
+      ['hit-2', { text: 'title hit-2' }],
+    ]) as unknown as Parameters<typeof presentation.formatSessionSearch>[1]
+
+    // One hit plus a skipped source, not capped: the note sits between the rows
+    // and the trailer, so it must not become part of the last snippet.
+    const withHits = details('session_search', presentation.formatSessionSearch(
+      { items: [renderedHit(1), renderedHit(2)], capped: false, partial: false, skippedUnreadable: 1 },
+      titles, new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))
+    expect(withHits?.items).toHaveLength(2)
+    expect(withHits?.items[1]?.description).toBe('snippet 2')
+    expect(JSON.stringify(withHits)).not.toContain('could not be read')
+
+    // No hits plus a skipped source: the empty answer must still render the
+    // zero-match card instead of falling through to a missing card.
+    const withNone = details('session_search', presentation.formatSessionSearch(
+      { items: [], capped: false, partial: false, skippedUnreadable: 1 },
+      new Map(), new Set(), SEARCH_TITLE_READ_LIMIT,
+    ))
+    expect(withNone?.summary).toBe('0 matches')
+  })
+
+  it('keeps a truncated lineage card readable through its title placeholder', () => {
+    const record = (id: string) => ({ header: { id, createdAt: 1_000, isSeeded: false }, live: true, persisted: false })
+    const descendants = Array.from({ length: 3 }, (_value, index) => ({
+      record: record(`node-${index + 1}`),
+      descendants: [],
+    }))
+    const trace = presentation.formatSessionTrace(
+      { target: record('root'), ancestors: [], descendants: [], complete: true, root: record('root') } as never,
+      [], false, descendants as never,
+      new Map([
+        ['root', { text: 'Root title' }],
+        ['node-1', { text: 'First title' }],
+      ]) as never,
+      2,
+    )
+    const items = details('session_trace', trace)?.items
+    // The trailer is not a section, and the unread title renders as its
+    // placeholder instead of dropping the row or the card.
+    expect(items).toHaveLength(3)
+    expect(items?.[0]).toMatchObject({ title: 'Root title', subtitle: 'root' })
+    expect(JSON.stringify(items?.[2]?.lines)).toContain('（未取标题，见 node-3）')
+    expect(JSON.stringify(items)).not.toContain('titlesTruncated')
   })
 
   it('retains generic output for malformed or spilled inspection results', () => {

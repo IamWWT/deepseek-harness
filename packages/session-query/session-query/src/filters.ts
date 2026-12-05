@@ -19,8 +19,27 @@ export function filterSessionResults<T extends SessionRecord>(
   records: readonly T[],
   filters: readonly SessionResultFilter[] = [],
 ): T[] {
+  const predicate = compileSessionResultFilter(filters)
+  return records.filter(predicate)
+}
+
+/**
+ * Compile the ANDed logical-session filter clauses into one reusable
+ * predicate over a record.
+ *
+ * A provider that decides which sources still need indexing uses this to ask
+ * whether a source could contribute to the request at all, so the decision
+ * cannot drift from the filtering the query itself applies. Pass
+ * `{ live: false, persisted: true }` for a record whose availability is the
+ * one an on-demand source read would produce.
+ * @param filters - clauses whose list values are ORed within each clause.
+ * @returns a predicate accepting every record all clauses accept.
+ */
+export function compileSessionResultFilter(
+  filters: readonly SessionResultFilter[] = [],
+): (record: SessionRecord) => boolean {
   const predicates = filters.map(sessionPredicate)
-  return records.filter(record => predicates.every(predicate => predicate(record)))
+  return record => predicates.every(predicate => predicate(record))
 }
 
 /**

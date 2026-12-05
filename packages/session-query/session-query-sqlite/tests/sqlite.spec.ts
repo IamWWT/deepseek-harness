@@ -701,7 +701,7 @@ describe('SQLite session search', () => {
     }))
       .rejects.toThrow(expectCode('SESSION_QUERY_INVALID_CURSOR'))
     await expect(ctx.sessionQuery.searchEvents({ sessionId: brandString<SessionId>('absent'), query: 'needle' }))
-      .rejects.toThrow(expectCode('SESSION_QUERY_SESSION_NOT_FOUND'))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
 
     for (const config of [
       { path: '' },
@@ -831,7 +831,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
     await persistenceFiber.dispose()
     await expect(ctx.sessionQuery.searchSessions({ query: 'durable' })).resolves.toEqual({ items: [] })
     await expect(ctx.sessionQuery.searchEvents({ sessionId: durable.id, query: 'needle' }))
-      .rejects.toThrow(expectCode('SESSION_QUERY_SESSION_NOT_FOUND'))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
   })
 
   it('does not load a persisted log while the same session is live', async () => {
@@ -865,7 +865,11 @@ describe('SQLite reconciliation and source lifecycle', () => {
     TestPersistence.reset()
     const ctx = await liveContext()
     await ctx.plugin(TestPersistence)
+    // Warm-up lists first, so attach during the observation's own list.
+    let lists = 0
     TestPersistence.listEffect = () => {
+      lists += 1
+      if (lists !== 2) return
       TestPersistence.listEffect = undefined
       ctx.sessions.create(brandString<SessionId>('attached'), { seed: messageEvents('attached needle') })
     }
@@ -900,7 +904,10 @@ describe('SQLite reconciliation and source lifecycle', () => {
     const detachFirst = ctx.sessions.enter(first)
     ctx.sessions.announce(first)
     await ctx.plugin(TestPersistence)
+    let lists = 0
     TestPersistence.listEffect = () => {
+      lists += 1
+      if (lists !== 2) return
       TestPersistence.listEffect = undefined
       detachFirst()
       ctx.sessions.create(brandString<SessionId>('second'), { seed: messageEvents('second needle') })
@@ -940,7 +947,7 @@ describe('SQLite reconciliation and source lifecycle', () => {
     expect(page.nextCursor).toEqual(expect.any(String))
     boundary.mockRestore()
     await expect(ctx.sessionQuery.searchEvents({ sessionId: durable.id, query: 'needle' }))
-      .rejects.toThrow(expectCode('SESSION_QUERY_SESSION_NOT_FOUND'))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
   })
 
   it('discards a stale list rejection when persistence unmounts during observation', async () => {
@@ -948,21 +955,26 @@ describe('SQLite reconciliation and source lifecycle', () => {
     TestPersistence.reset([{ meta: durable, events: messageEvents('durable needle') }])
     const ctx = await liveContext()
     const persistenceFiber = await ctx.plugin(TestPersistence)
-    let release!: () => void
-    TestPersistence.listGate = new Promise<void>((resolve) => { release = resolve })
-    let markStarted!: () => void
-    const started = new Promise<void>((resolve) => { markStarted = resolve })
-    TestPersistence.listStarted = () => {
-      TestPersistence.listStarted = undefined
-      markStarted()
-    }
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalList = TestPersistence.prototype.list
+    let lists = 0
+    // Warm-up lists first; unmount the source on the observation's own list so
+    // the observation has to discard its now-stale rejection.
+    const list = vi.spyOn(TestPersistence.prototype, 'list').mockImplementation(async function (
+      this: TestPersistence,
+      options?: SessionPersistenceListOptions,
+    ) {
+      lists += 1
+      if (lists === 2) {
+        await persistenceFiber.dispose()
+        TestPersistence.failure = new Error('stale backend rejection')
+      }
+      return originalList.call(this, options)
+    })
 
-    const search = ctx.sessionQuery.searchSessions({ query: 'needle' })
-    await started
-    await persistenceFiber.dispose()
-    TestPersistence.failure = new Error('stale backend rejection')
-    release()
-    await expect(search).resolves.toEqual({ items: [] })
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' })).resolves.toEqual({ items: [] })
+    expect(lists).toBe(2)
+    list.mockRestore()
   })
 
   it('retries against a replacement after the prior binding rejects', async () => {
@@ -1022,7 +1034,8 @@ describe('SQLite reconciliation and source lifecycle', () => {
     }
 
     await expect(ctx.sessionQuery.searchSessions({ query: 'needle' })).resolves.toEqual({ items: [] })
-    expect(lists).toBe(2)
+    // Warm-up lists first, so the unmount now lands on the observation's list.
+    expect(lists).toBe(3)
   })
 
   it('retries when the snapshot population changes during observation', async () => {
@@ -1031,14 +1044,20 @@ describe('SQLite reconciliation and source lifecycle', () => {
     TestPersistence.reset([{ meta: first, events: messageEvents('first needle') }])
     const ctx = await liveContext()
     await ctx.plugin(TestPersistence)
+    let lists = 0
     TestPersistence.listEffect = () => {
+      lists += 1
+      // Skip warm-up's list so the change lands between the observation's
+      // before and after lists, which is the window the retry exists for.
+      if (lists !== 2) return
       TestPersistence.listEffect = undefined
       TestPersistence.set({ meta: added, events: messageEvents('added needle') })
     }
 
     const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
     expect(page.items.map(item => item.header.id).sort()).toEqual([added.id, first.id].sort())
-    expect(TestPersistence.reads.get(first.id)).toBe(2)
+    // Warm-up already committed `first`; the retry only reads the late addition.
+    expect(TestPersistence.reads.get(first.id)).toBe(1)
     expect(TestPersistence.reads.get(added.id)).toBe(1)
   })
 
@@ -1055,7 +1074,8 @@ describe('SQLite reconciliation and source lifecycle', () => {
 
     await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
       .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
-    expect(lists).toBe(4)
+    // Warm-up's list plus two observations of two lists each.
+    expect(lists).toBe(5)
   })
 
   it('retries if the persistence binding changes while live sessions are observed', async () => {
@@ -1067,10 +1087,12 @@ describe('SQLite reconciliation and source lifecycle', () => {
       _persistenceBinding: { identity: symbol; service?: SessionPersistence }
     }
     const originalList = ctx.sessions.list.bind(ctx.sessions)
-    let bumped = false
+    // Warm-up observes the live set first, so swap the binding on the
+    // observation's own live snapshot to keep the retry under test.
+    let lists = 0
     const list = vi.spyOn(ctx.sessions, 'list').mockImplementation(() => {
-      if (!bumped) {
-        bumped = true
+      lists += 1
+      if (lists === 2) {
         internals._persistenceBinding = {
           ...internals._persistenceBinding,
           identity: Symbol(),
@@ -1081,8 +1103,404 @@ describe('SQLite reconciliation and source lifecycle', () => {
 
     await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
       .resolves.toMatchObject({ items: [{ header: durable }] })
-    expect(TestPersistence.reads.get(durable.id)).toBe(2)
+    // Two live-map observations prove the retry ran; warm-up already committed
+    // `durable`, so the retry no longer reads it a second time.
+    expect(list.mock.calls.length).toBe(4)
+    expect(TestPersistence.reads.get(durable.id)).toBe(1)
     list.mockRestore()
+  })
+
+  it('warms only the sources the request can match, leaving unrelated ones unread', async () => {
+    const inside = header('scope-inside', 10, { cwd: '/work' })
+    const outside = header('scope-outside', 20, { cwd: '/elsewhere' })
+    TestPersistence.reset([
+      { meta: inside, events: messageEvents('scoped needle') },
+      { meta: outside, events: messageEvents('scoped needle') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    // A source the request cannot match must never be read: make that read
+    // fail so a scoped search can only succeed by not attempting it.
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (id === outside.id) return Promise.reject(new Error(`unexpected read of ${id}`))
+      return originalOpen.call(this, id, access)
+    })
+
+    const page = await ctx.sessionQuery.searchSessions({
+      query: 'needle',
+      sessionFilters: [{ kind: 'cwd', values: ['/work'] }],
+    })
+    expect(page.items.map(item => item.header.id)).toEqual([inside.id])
+    expect('partial' in page).toBe(false)
+    expect(TestPersistence.reads.has(inside.id)).toBe(true)
+    expect(TestPersistence.reads.has(outside.id)).toBe(false)
+    open.mockRestore()
+  })
+
+  it('stops warm-up at its index budget, reports partial, and resumes on the next call', async () => {
+    const durable = header('budgeted')
+    TestPersistence.reset([{ meta: durable, events: messageEvents('budgeted needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    const budgeted = await ctx.sessionQuery.searchSessions(
+      { query: 'needle' },
+      { indexBudgetMs: 0 },
+    )
+    // An exhausted budget answers from the empty committed prefix and says so
+    // instead of reporting "no matches".
+    expect(budgeted.partial).toBe(true)
+    expect(budgeted.items).toEqual([])
+    expect(TestPersistence.reads.has(durable.id)).toBe(false)
+
+    const resumed = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(resumed.items.map(item => item.header.id)).toEqual([durable.id])
+    expect('partial' in resumed).toBe(false)
+    expect(TestPersistence.reads.get(durable.id)).toBe(1)
+  })
+
+  it('scopes within-session warm-up to the target session and its own filters', async () => {
+    const target = header('event-target', 10, { cwd: '/work' })
+    const sibling = header('event-sibling', 20, { cwd: '/work' })
+    TestPersistence.reset([
+      { meta: target, events: messageEvents('event needle') },
+      { meta: sibling, events: messageEvents('event needle') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (id === sibling.id) return Promise.reject(new Error(`unexpected read of ${id}`))
+      return originalOpen.call(this, id, access)
+    })
+
+    const page = await ctx.sessionQuery.searchEvents({
+      sessionId: target.id,
+      query: 'needle',
+      filters: [],
+    })
+    expect(page.items).toHaveLength(1)
+    expect(TestPersistence.reads.has(sibling.id)).toBe(false)
+    open.mockRestore()
+  })
+
+  it('reports a typed index failure when a warm-up commit cannot write', async () => {
+    TestPersistence.reset([{ meta: header('warm-commit'), events: messageEvents('warm needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const db = (ctx.sessionQuery as unknown as { _db: DatabaseSync })._db
+    db.exec('PRAGMA query_only = ON')
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_INDEX_FAILED'))
+    db.exec('PRAGMA query_only = OFF')
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .resolves.toMatchObject({ items: [{ header: { id: brandString<SessionId>('warm-commit') } }] })
+  })
+
+  it('reports cooperative cancellation raised inside the stable observation', async () => {
+    TestPersistence.reset([{ meta: header('observe-abort'), events: messageEvents('needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const controller = new AbortController()
+    let lists = 0
+    // Warm-up lists first; abort on the observation's own list so the
+    // cancellation surfaces from the observation, not from warm-up.
+    TestPersistence.listEffect = () => {
+      lists += 1
+      if (lists === 2) controller.abort()
+    }
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }, { signal: controller.signal }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_ABORTED'))
+  })
+
+  it('answers a within-session search even when the caller spent its latency budget', async () => {
+    const durable = header('event-budgeted')
+    TestPersistence.reset([{ meta: durable, events: messageEvents('event budgeted needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    // One target is the whole work, so a spent budget must not skip it.
+    const page = await ctx.sessionQuery.searchEvents(
+      { sessionId: durable.id, query: 'needle' },
+      { indexBudgetMs: 0 },
+    )
+    expect(page.items).toHaveLength(1)
+    expect('partial' in page).toBe(false)
+  })
+
+  it('preserves a typed query error raised by the observation source', async () => {
+    TestPersistence.reset([{ meta: header('typed-observation'), events: messageEvents('needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const typed = new SessionQueryError('source refused the read', 'SESSION_QUERY_INVALID_QUERY')
+    let lists = 0
+    TestPersistence.listEffect = () => {
+      lists += 1
+      if (lists === 2) throw typed
+    }
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' })).rejects.toBe(typed)
+  })
+
+  it('rejects a malformed snapshot list from the stable observation', async () => {
+    const durable = header('malformed-observation')
+    TestPersistence.reset([{ meta: durable, events: messageEvents('needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    let lists = 0
+    // Warm-up only filters the list; the observation owns the shape contract.
+    TestPersistence.listOverride = () => {
+      lists += 1
+      if (lists === 1) {
+        return [{ header: durable, revision: brandString<SessionPersistenceRevision>('malformed:1') }]
+      }
+      return 'not-an-array' as never
+    }
+
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_PERSISTENCE_FAILED'))
+  })
+
+  it('skips an unreadable source and reports the count instead of failing the search', async () => {
+    const readable = header('skip-readable', 10)
+    const broken = header('skip-broken', 20)
+    TestPersistence.reset([
+      { meta: readable, events: messageEvents('skip needle readable') },
+      { meta: broken, events: messageEvents('skip needle broken') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (id === broken.id) return Promise.reject(new Error('log is unreadable'))
+      return originalOpen.call(this, id, access)
+    })
+
+    const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(page.items.map(item => item.header.id)).toEqual([readable.id])
+    expect(page.skippedUnreadable).toBe(1)
+
+    // A query whose scope holds only readable sources must not carry the field
+    // at all: it reports a defect, it is never a constant.
+    const clean = await ctx.sessionQuery.searchSessions({
+      query: 'needle',
+      sessionFilters: [{ kind: 'id', values: [readable.id] }],
+    })
+    expect(clean.items.map(item => item.header.id)).toEqual([readable.id])
+    expect('skippedUnreadable' in clean).toBe(false)
+    open.mockRestore()
+  })
+
+  it('counts a source skipped on the observation path once, not twice', async () => {
+    const readable = header('obs-readable', 10)
+    const broken = header('obs-broken', 20)
+    TestPersistence.reset([
+      { meta: readable, events: messageEvents('obs needle readable') },
+      { meta: broken, events: messageEvents('obs needle broken') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const poisoned = { active: false }
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (poisoned.active && id === broken.id) return Promise.reject(new Error('log is unreadable'))
+      return originalOpen.call(this, id, access)
+    })
+    let lists = 0
+    // Warm-up reads both sources; the observation then sees a new revision for
+    // the broken one, whose new content cannot be read.
+    TestPersistence.listEffect = () => {
+      lists += 1
+      if (lists !== 2) return
+      poisoned.active = true
+      TestPersistence.set({ meta: broken, events: messageEvents('obs needle broken again') })
+    }
+
+    const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(page.skippedUnreadable).toBe(1)
+    expect(page.items.map(item => item.header.id)).toContain(readable.id)
+    open.mockRestore()
+  })
+
+  it('refuses to answer a within-session search from a stale revision of an unreadable target', async () => {
+    const target = header('stale-target')
+    TestPersistence.reset([{ meta: target, events: messageEvents('stale needle original') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    // The target is indexed first, so a stale row exists for it.
+    await expect(ctx.sessionQuery.searchEvents({ sessionId: target.id, query: 'needle', filters: [] }))
+      .resolves.toMatchObject({ items: [{ sessionId: target.id }] })
+
+    // Then its content changes and the new revision cannot be read. The row from
+    // the earlier revision is still in the index, so answering from it would
+    // report "no matches" for a log the search never read.
+    TestPersistence.set({ meta: target, events: messageEvents('stale needle rewritten') })
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (id === target.id) return Promise.reject(new Error('log is unreadable'))
+      return originalOpen.call(this, id, access)
+    })
+
+    await expect(ctx.sessionQuery.searchEvents({ sessionId: target.id, query: 'needle', filters: [] }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
+    open.mockRestore()
+  })
+
+  it('propagates cancellation and typed failures instead of skipping the source', async () => {
+    const durable = header('propagates')
+    TestPersistence.reset([{ meta: durable, events: messageEvents('prop needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    // A cancelled read is not a damaged source: the search must abort.
+    TestPersistence.readEffect = () => {
+      throw new SessionQueryError('aborted', 'SESSION_QUERY_ABORTED')
+    }
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_ABORTED'))
+
+    // A typed failure keeps its identity rather than becoming a skipped source.
+    const typed = new SessionQueryError('typed read failure', 'SESSION_QUERY_PERSISTENCE_FAILED')
+    TestPersistence.readEffect = () => {
+      throw typed
+    }
+    await expect(ctx.sessionQuery.searchSessions({ query: 'needle' })).rejects.toBe(typed)
+  })
+
+  it('still fails a within-session search whose own target is unreadable', async () => {
+    const target = header('event-unreadable')
+    TestPersistence.reset([{ meta: target, events: messageEvents('event needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      if (id === target.id) return Promise.reject(new Error('log is unreadable'))
+      return originalOpen.call(this, id, access)
+    })
+
+    // A skipped target must never be reported as "no matches".
+    await expect(ctx.sessionQuery.searchEvents({ sessionId: target.id, query: 'needle', filters: [] }))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
+    open.mockRestore()
+  })
+
+  it('keeps warm-up progress that an abort interrupted', async () => {
+    // Newest first is the warm-up order, so the first three reads commit and
+    // the fourth source is the only work left when the abort lands.
+    TestPersistence.reset([
+      { meta: header('keep-1', 1), events: messageEvents('keep needle 1') },
+      { meta: header('keep-2', 2), events: messageEvents('keep needle 2') },
+      { meta: header('keep-3', 3), events: messageEvents('keep needle 3') },
+      { meta: header('keep-4', 4), events: messageEvents('keep needle 4') },
+    ])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const controller = new AbortController()
+    // oxlint-disable-next-line typescript/unbound-method -- captured only to delegate from the spy below
+    const originalOpen = TestPersistence.prototype.open
+    let opens = 0
+    const open = vi.spyOn(TestPersistence.prototype, 'open').mockImplementation(function (
+      this: TestPersistence,
+      id: SessionIdType,
+      access: SessionAccess,
+    ) {
+      opens += 1
+      if (opens === 3) controller.abort()
+      return originalOpen.call(this, id, access)
+    })
+
+    await expect(ctx.sessionQuery.searchSessions(
+      { query: 'needle' },
+      { signal: controller.signal },
+    )).rejects.toThrow(expectCode('SESSION_QUERY_ABORTED'))
+    expect(opens).toBe(3)
+
+    // The three committed sources must not be read again: only the unread
+    // one costs a read, which is the property that breaks the live lock.
+    const resumed = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(resumed.items.map(item => String(item.header.id)).sort())
+      .toEqual(['keep-1', 'keep-2', 'keep-3', 'keep-4'])
+    expect(Object.fromEntries(TestPersistence.reads)).toEqual({
+      'keep-4': 1,
+      'keep-3': 1,
+      'keep-2': 1,
+      'keep-1': 1,
+    })
+    open.mockRestore()
+  })
+
+  it('pins the within-session reconcile scope and its absent budget', async () => {
+    const target = header('fixed-scope')
+    TestPersistence.reset([{ meta: target, events: messageEvents('fixed needle') }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+    const internals = ctx.sessionQuery as unknown as {
+      _reconcile(
+        signal: AbortSignal | undefined,
+        filters: readonly unknown[],
+        budgetMs: number | undefined,
+      ): Promise<unknown>
+    }
+    const reconcile = vi.spyOn(internals, '_reconcile')
+
+    await ctx.sessionQuery.searchEvents({ sessionId: target.id, query: 'needle', filters: [] })
+    expect(reconcile.mock.calls[0]?.[1]).toEqual([{ kind: 'id', values: [target.id] }])
+    expect(reconcile.mock.calls[0]?.[2]).toBeUndefined()
+    reconcile.mockRestore()
+  })
+
+  it('indexes astral text by counting surrogate pairs as one code point', async () => {
+    const durable = header('astral')
+    TestPersistence.reset([{
+      meta: durable,
+      events: [{
+        type: 'user/message',
+        seq: SessionSeq(0),
+        time: 1,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'astral 𐐷𐐷 needle' }], source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      }],
+    }])
+    const ctx = await liveContext()
+    await ctx.plugin(TestPersistence)
+
+    const page = await ctx.sessionQuery.searchSessions({ query: 'needle' })
+    expect(page.items.map(item => item.header.id)).toEqual([durable.id])
   })
 
   it('rejects malformed snapshots and preserves typed persistence failures', async () => {
@@ -1485,7 +1903,12 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
         )
 
       expect(result.items).toHaveLength(1)
-      expect(TestPersistence.listSignals).toEqual([controller.signal, controller.signal])
+      // Warm-up lists first, then the observation lists before and after.
+      expect(TestPersistence.listSignals).toEqual([
+        controller.signal,
+        controller.signal,
+        controller.signal,
+      ])
       expect(TestPersistence.readSignals).toEqual([controller.signal])
     },
   )
@@ -1819,7 +2242,7 @@ describe('SQLite schema, cancellation, and real persistence integration', () => 
     await expect(ctx.sessionQuery.searchEvents({ sessionId: meta.id, query: 'JSONL needle' }))
       .resolves.toMatchObject({ session: meta, items: [{ sessionId: meta.id, seq: SessionSeq(0) }] })
     await expect(ctx.sessionQuery.searchEvents({ sessionId: brandString<SessionId>('absent'), query: 'needle' }))
-      .rejects.toThrow(expectCode('SESSION_QUERY_SESSION_NOT_FOUND'))
+      .rejects.toThrow(expectCode('SESSION_QUERY_CORRUPT_SESSION'))
     await search.dispose()
     const reader = await ctx.sessionPersistence.open(meta.id, 'read')
     expect(reader.header).toMatchObject(meta)

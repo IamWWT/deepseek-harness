@@ -250,6 +250,32 @@ export interface SessionSearchPage<T> {
   items: readonly T[]
   /** Opaque continuation cursor, absent on the final page. */
   nextCursor?: SessionSearchCursor
+  /**
+   * True when the provider stopped matching-corpus warm-up at its
+   * {@link SessionSearchExecContext.indexBudgetMs} budget instead of covering
+   * every source this request could match. The match set this page draws from
+   * is then a subset of the complete one — unwarmed sources contribute no
+   * hits, and nothing else changes — so the items are a correct prefix of the
+   * full ranking. Page boundaries may differ from an unbudgeted answer,
+   * because the ranking it cuts into is smaller: compare hit sets, never page
+   * slices, across a partial and a complete answer. The missing sources stay
+   * unwarmed, so a later call of the same request continues from the committed
+   * progress. Absent when the warm-up was not budgeted or completed.
+   */
+  partial?: boolean
+  /**
+   * How many matching sources were skipped because their stored log could not
+   * be read. Absent when every matching source was readable, so its presence
+   * alone never implies a defect.
+   *
+   * Skipping is not deleting: a skipped source may still contribute hits from a
+   * revision that was indexed earlier, so its *latest* content is not
+   * guaranteed to be reflected in this answer. Everything else is unaffected,
+   * which is why the other sources are otherwise complete. A caller that must
+   * not answer from a possibly stale revision should treat a non-zero count as
+   * "narrow the request or retry once the source is repaired".
+   */
+  skippedUnreadable?: number
 }
 
 /** Event-search results bound to the indexed target-session observation. */
@@ -262,6 +288,28 @@ export interface SessionEventSearchPage extends SessionSearchPage<SessionEventSe
 export interface SessionSearchExecContext {
   /** Abort caller waiting and interrupt provider work where supported. */
   signal?: AbortSignal
+  /**
+   * Cooperative wall-clock budget, in milliseconds, for warming a cold index
+   * over the sources this request can match. A provider that must read source
+   * logs before answering stops committing new warm-up batches at this budget,
+   * answers from the committed prefix, and reports `partial: true` on the
+   * page. Omit to let the provider warm everything it needs.
+   *
+   * This is a latency guard for interactive callers, not a correctness knob:
+   * the hit set of a budgeted answer is always a subset of the unbudgeted hit
+   * set, pages may be cut differently, and repeating the identical request
+   * resumes from committed progress. It bounds only the warm-up it names; a
+   * caller that also needs a bound on the whole answer must impose its own
+   * checkpoint, as the session-search tool does with its answer deadline.
+   *
+   * The value is the time left, not a nominal figure: a caller that shares one
+   * budget across pages records it as an absolute deadline and passes what
+   * remains of it, so the amount its own setup consumed between recording the
+   * deadline and issuing this request is already missing. A provider must treat
+   * it as time left — never re-derive or cache a nominal budget from it — and
+   * code that observes the value must not expect exact nominal equality.
+   */
+  indexBudgetMs?: number
 }
 
 /** Cross-session full-text search request. */

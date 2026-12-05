@@ -8,6 +8,7 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { defineTool } from '@deepseek-ai/dsh-tools'
+import { resolveSearchIndexBudgetMs } from './budget.ts'
 import { toolInput } from './input.ts'
 import { operations } from './operations.ts'
 import { presentation } from './presentation.ts'
@@ -41,6 +42,7 @@ export const Config: z<Config> = z.object({
 interface ResolvedConfig {
   readonly maxSearchResults: number
   readonly searchTimeoutMs: number
+  readonly searchIndexBudgetMs: number
 }
 
 const TEXT_OUTPUT = {
@@ -69,7 +71,13 @@ export function apply(ctx: Context, config: Config): void {
     parameters: toolInput.sessionSearchParameters,
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,
-    execute: (args, exec) => operations.executeSessionSearch(ctx, args, exec, resolved.maxSearchResults),
+    execute: (args, exec) => operations.executeSessionSearch(
+      ctx,
+      args,
+      exec,
+      resolved.maxSearchResults,
+      resolved.searchIndexBudgetMs,
+    ),
     presentCall: presentation.presentSessionSearchCall,
   }))
 
@@ -133,5 +141,5 @@ function resolveConfig(config: Config): ResolvedConfig {
       `tool-session-query: searchTimeoutMs must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`,
     )
   }
-  return { maxSearchResults, searchTimeoutMs }
+  return { maxSearchResults, searchTimeoutMs, searchIndexBudgetMs: resolveSearchIndexBudgetMs(searchTimeoutMs) }
 }

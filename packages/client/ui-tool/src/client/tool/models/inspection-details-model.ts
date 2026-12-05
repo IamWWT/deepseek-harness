@@ -89,13 +89,65 @@ function textFields(text: string, t: DetailTranslate, locale: string): DetailIte
   })
 }
 
+/**
+ * The fixed sentence each session-search tool prints for an answer with no
+ * hits. It is matched as a substring of the answer *body*, never as the whole
+ * text: the producer is free to append lines after it, and it already does (the
+ * partial-empty qualifier, the answer trailer).
+ */
+const EMPTY_ANSWERS = ['No prior session matches found', 'No prior event matches found'] as const
+
+/**
+ * The trailer every session-search answer ends with, describing answer
+ * completeness and how many hit titles were read.
+ */
+const ANSWER_TRAILER = /\n\npartial: (?:true|false) \| titles_read: \d+ \(truncated: (?:true|false)\)\s*$/u
+
+/** The trailer a lineage answer ends with, describing its bounded title reads. */
+const TRACE_TRAILER = /\n\ntitlesTruncated: (?:true|false) \| titles_read: \d+\s*$/u
+
+/**
+ * Lines the producer prints after the last hit block, never part of a snippet.
+ *
+ * This alternation is the parser's standing obligation: every sentence the
+ * producer can append after the rows belongs here, or the last hit's snippet
+ * swallows it. It was incomplete once already — the skipped-source note landed
+ * outside it and turned the last snippet into "snippet N\n\n1 source could not
+ * be read…" — so a new trailing sentence is a two-file change: producer and
+ * this list.
+ */
+const TRAILING_SECTION = /\n\n(?:Result cap reached\.|Index warm-up is still in progress|partial: |\d+ sources? could not be read)/u
+
+/**
+ * Parse a rendered session-search answer into detail rows.
+ *
+ * Judge this parser by one rule: a fixed sentence produced by a tool is a
+ * *prefix* contract, not a whole-output contract. Equality against the complete
+ * text silently stops matching the moment the producer appends anything — which
+ * is exactly how the zero-match card disappeared when the answer trailer was
+ * added — and a snippet pattern that ends only at the block or at one known
+ * trailing section swallows every later addition into the last hit. So the
+ * trailer is stripped first, an empty answer is recognised by the sentence plus
+ * the absence of numbered rows, and the snippet stops at any trailing section.
+ * When a tool gains new trailing output, extend these patterns rather than
+ * comparing whole texts.
+ * @param name - the tool name selecting the row shape.
+ * @param text - the rendered tool output.
+ * @param t - translator for labels.
+ * @param locale - locale used for date rendering.
+ * @returns the details model, or null when the text is not one of these answers.
+ */
 function searchDetails(name: string, text: string, t: DetailTranslate, locale: string): ToolDetailsModel | null {
-  if (text === 'No prior session matches found.' || text.endsWith('\n\nNo prior event matches found.')) return detailList([], t('detail.matches.count', { count: 0 }), t)
-  const blocks = text.split(/\n(?=\d+\. )/u).filter(block => /^\d+\. /u.test(block))
-  if (blocks.length === 0) return null
+  const body = text.replace(ANSWER_TRAILER, '')
+  const blocks = body.split(/\n(?=\d+\. )/u).filter(block => /^\d+\. /u.test(block))
+  if (blocks.length === 0) {
+    return EMPTY_ANSWERS.some(sentence => body.includes(sentence))
+      ? detailList([], t('detail.matches.count', { count: 0 }), t)
+      : null
+  }
   const items: DetailItem[] = []
   for (const block of blocks) {
-    const snippet = /\n\s*Snippet: ([\s\S]*?)(?:\n\nResult cap reached\.|$)/u.exec(block)?.[1]
+    const snippet = new RegExp(`\\n\\s*Snippet: ([\\s\\S]*?)(?:${TRAILING_SECTION.source}|$)`, 'u').exec(block)?.[1]
     if (name === 'session_search') {
       const match = /^\d+\. Session (\S+) — (.*)/u.exec(block)
       if (match === null || match[1] === undefined || match[2] === undefined) return null
@@ -112,7 +164,7 @@ function searchDetails(name: string, text: string, t: DetailTranslate, locale: s
   }
   return {
     ...detailList(items, t('detail.matches.count', { count: items.length }), t),
-    ...text.includes('Result cap reached.') ? { caption: t('detail.matches.capped') } : {},
+    ...body.includes('Result cap reached.') ? { caption: t('detail.matches.capped') } : {},
   }
 }
 
@@ -134,7 +186,11 @@ function eventReadDetails(text: string, t: DetailTranslate, locale: string): Too
 }
 
 function traceDetails(name: string, text: string, t: DetailTranslate, locale: string): ToolDetailsModel | null {
-  const match = /^Session (\S+) — ([^\n]*)\n([\s\S]*)$/u.exec(text)
+  // The lineage answer ends with its own trailer; sections are separated by
+  // blank lines, so an unstripped trailer would become a label-less section and
+  // the whole card would be dropped. Same rule as the search parser: fixed
+  // sentences are a prefix contract, never a whole-output contract.
+  const match = /^Session (\S+) — ([^\n]*)\n([\s\S]*)$/u.exec(text.replace(TRACE_TRAILER, ''))
   if (match === null || match[1] === undefined || match[2] === undefined || match[3] === undefined) return null
   if (name === 'session_event_trace') return detailList([{ title: match[2], subtitle: match[1], fields: textFields(match[3], t, locale) }], match[2], t)
   const sections = match[3].split('\n\n')

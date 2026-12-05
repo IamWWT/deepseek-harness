@@ -1,6 +1,6 @@
 import { executeToolFixture } from '@deepseek-ai/dsh-tool-testkit'
 import * as NativeToolRegistry from '@deepseek-ai/dsh-tool-registry-native'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Context } from '@deepseek-ai/cordis'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
@@ -112,6 +112,88 @@ describe('tool-session-query with the real SQLite provider', () => {
     expect(liveEvents.isError).toBe(false)
     expect(liveEvents.content.map(block => block.type === 'text' ? block.text : '').join('\n'))
       .toContain('seq 1')
+  })
+
+  it('keeps a paged search working when a live session appends between pages', { timeout: 20_000 }, async () => {
+    const root = await mkdtemp(join(tmpdir(), 'dsh-tool-session-query-paging-'))
+    temporaryDirectories.push(root)
+    const ctx = new Context()
+    contexts.push(ctx)
+    await ctx.plugin(SessionStore)
+    await ctx.plugin(SessionProjectionRegistry)
+    await ctx.plugin(AgentRegistry)
+    await ctx.plugin(SystemPrompt)
+    await ctx.plugin(ToolRuntime)
+    await ctx.plugin(NativeToolRegistry)
+    await ctx.plugin(JsonlSessionPersistence, { root, compression: 'none' })
+    await ctx.plugin(SqliteSessionQueryEngine, { path: join(root, 'session-query.db') })
+    // One hit per page, so the answer needs a second page whose cursor must
+    // survive the first page's side effects.
+    await ctx.plugin(ToolSessionQuery, { maxSearchResults: 1 })
+
+    const base = Date.parse('2026-07-24T00:00:00.000Z')
+    const ids = [brandString<SessionId>('paged-a'), brandString<SessionId>('paged-b')]
+    for (const [index, id] of ids.entries()) {
+      const writer = await ctx.sessionPersistence.create({
+        version: SESSION_FORMAT_VERSION,
+        id,
+        createdAt: base + index,
+        cwd: '/work',
+        isSeeded: false,
+      })
+      await writer.append([{
+        type: 'user/message',
+        seq: SessionSeq(0),
+        time: base + index,
+        data: createUserMessage({
+          content: [{ type: 'text', text: 'paging integration needle' }],
+          source: { kind: 'user' },
+        }),
+        surfaceOp: 'append',
+      }])
+      await writer.close()
+    }
+
+    const caller = ctx.sessions.create(brandString<SessionId>('paging-caller'), {
+      meta: { createdAt: base + 10, cwd: '/work' },
+    })
+    caller.append('turn/start', { turn: 1 })
+    caller.append('step/start', { turn: 1, step: 1 })
+
+    // Append to a live session between the two provider pages. That commits a
+    // live change and moves the index generation, which invalidates the cursor
+    // the second page needs.
+    const realSearch = ctx.sessionQuery.searchSessions.bind(ctx.sessionQuery)
+    let pages = 0
+    const search = vi.spyOn(ctx.sessionQuery, 'searchSessions').mockImplementation(async (request, exec) => {
+      const page = await realSearch(request, exec)
+      pages += 1
+      if (pages === 1) {
+        caller.append(
+          'user/message',
+          createUserMessage({
+            content: [{ type: 'text', text: 'appended between pages' }], source: { kind: 'user' },
+          }),
+          { surfaceOp: 'append' },
+        )
+      }
+      return page
+    })
+
+    const result = await executeToolFixture(ctx, {
+      name: 'session_search',
+      arguments: { query: 'paging integration needle' },
+      callId: brandString<ToolCallId>('paging-integration'),
+      signal: new AbortController().signal,
+      agent: fakeAgent(caller),
+    })
+    const text = result.content.map(block => block.type === 'text' ? block.text : '').join('\n')
+    expect(result.isError).toBe(false)
+    expect(text).toContain('Session search results (1):')
+    // At least page one, its now-stale boundary, and the restarted page one: a
+    // restart is visible as extra provider work, not as a silent retry.
+    expect(pages).toBeGreaterThanOrEqual(3)
+    search.mockRestore()
   })
 
   it('passes finite fractional epoch-millisecond bounds through SQLite comparisons', async () => {

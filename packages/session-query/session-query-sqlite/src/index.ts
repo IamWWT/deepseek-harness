@@ -23,20 +23,25 @@ import SessionQueryEngine, {
   SessionQueryError,
   assertSessionHeadersCompatible,
   buildSessionEventSearchDocuments,
+  compileSessionResultFilter,
   readColdSessionLog,
 } from '@deepseek-ai/dsh-session-query'
 import type {
+  ColdSessionLog,
   Config as SessionQueryConfig,
   SessionEventSearchDocument,
   SessionEventSearchHit,
   SessionEventSearchPage,
   SessionEventSearchRequest,
+  SessionRecord,
+  SessionResultFilter,
   SessionSearchExecContext,
   SessionSearchHit,
   SessionSearchCursor as SessionSearchCursorValue,
   SessionSearchPage,
   SessionSearchRequest,
 } from '@deepseek-ai/dsh-session-query'
+import { countCodePoints } from './codepoints.ts'
 import {
   type JournalMode,
   openSearchDatabase,
@@ -130,17 +135,20 @@ interface ResolvedConfig {
   preparedSessionCacheSize: number
 }
 
-interface ObservedSession {
+interface ObservedSessionContent {
   header: SessionHeader
   inheritedEventCount: SessionLogOffset
   documents: SessionEventSearchDocument[]
+}
+
+interface ObservedSession extends ObservedSessionContent {
   fingerprint: string
 }
 
 interface ObservedPersistedSession {
   header: SessionHeader
   revision: SessionPersistenceRevision
-  loaded?: ObservedSession
+  loaded?: ObservedSessionContent
 }
 
 interface PersistenceBinding {
@@ -152,6 +160,28 @@ interface Observation {
   persistenceBinding: PersistenceBinding
   persisted: Map<SessionId, ObservedPersistedSession>
   live: Map<SessionId, ObservedSession>
+}
+
+interface ReconcileOutcome {
+  persistenceBinding: PersistenceBinding
+  /** True when a budget stopped warm-up before covering every matching source. */
+  partial: boolean
+  /** Matching sources whose log could not be read, and which were skipped. */
+  skippedUnreadable: number
+}
+
+/**
+ * Running count of matching sources whose stored log refused to open or read.
+ *
+ * A source that cannot be read is a property of that source, not of the search:
+ * failing the whole request would hide every readable match behind one damaged
+ * log. The reconcile skips it, counts it, and reports the count, so the caller
+ * can say so instead of silently narrowing the corpus.
+ */
+interface SkippedSources {
+  count: number
+  /** The sources already counted, so the observation does not retry and re-count one. */
+  ids: Set<SessionId>
 }
 
 interface IndexedPersistedRow {
@@ -275,7 +305,11 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     const signal = exec?.signal
     return this._serialized(signal, async () => {
       await this._ensureReady(signal)
-      const persistenceBinding = await this._reconcile(signal)
+      const { persistenceBinding, partial, skippedUnreadable } = await this._reconcile(
+        signal,
+        normalized.sessionFilters,
+        exec?.indexBudgetMs,
+      )
       assertNotAborted(signal)
       const generation = String(this._globalGeneration)
       const fingerprint = requestFingerprint(normalized)
@@ -283,14 +317,18 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         ? 0
         : decodeCursor(normalized.cursor, this._instance, 'sessions', fingerprint, generation)
       const rows = this._querySessions(normalized, offset, persistenceBinding)
-      return page(rows, normalized.limit, row => this._sessionHit(row), cursorOffset => encodeCursor({
-        version: 1,
-        instance: this._instance,
-        scope: 'sessions',
-        fingerprint,
-        generation,
-        offset: cursorOffset,
-      }), offset)
+      return {
+        ...page(rows, normalized.limit, row => this._sessionHit(row), cursorOffset => encodeCursor({
+          version: 1,
+          instance: this._instance,
+          scope: 'sessions',
+          fingerprint,
+          generation,
+          offset: cursorOffset,
+        }), offset),
+        ...partial ? { partial: true } : {},
+        ...skippedUnreadable > 0 ? { skippedUnreadable } : {},
+      }
     })
   }
 
@@ -303,8 +341,26 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     const signal = exec?.signal
     return this._serialized(signal, async () => {
       await this._ensureReady(signal)
-      const persistenceBinding = await this._reconcile(signal)
+      // A within-session search can only be answered by indexing its one
+      // target, so it never spends a latency budget: the work is already
+      // bounded by that single source, and stopping early would leave no
+      // generation to answer from at all.
+      const { persistenceBinding, skippedUnreadable } = await this._reconcile(
+        signal,
+        [{ kind: 'id', values: [normalized.sessionId] }],
+        undefined,
+      )
       assertNotAborted(signal)
+      // A cross-session search can skip an unreadable source and still answer
+      // from the others; a within-session search cannot, because its target is
+      // the whole answer. An index row from an older revision must not be
+      // rendered as "no matches" for a log that is currently unreadable.
+      if (skippedUnreadable > 0) {
+        throw new SessionQueryError(
+          `session history for "${normalized.sessionId}" is unreadable; its latest content could not be read`,
+          'SESSION_QUERY_CORRUPT_SESSION',
+        )
+      }
       const target = this._targetObservation(normalized.sessionId, persistenceBinding)
       const fingerprint = requestFingerprint(normalized)
       const offset = normalized.cursor === undefined
@@ -405,18 +461,24 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     }
   }
 
-  private async _reconcile(signal: AbortSignal | undefined): Promise<PersistenceBinding> {
+  private async _reconcile(
+    signal: AbortSignal | undefined,
+    filters: readonly SessionResultFilter[],
+    budgetMs: number | undefined,
+  ): Promise<ReconcileOutcome> {
     assertNotAborted(signal)
     const db = this._requireDb()
-    const persistedRows = db.prepare(
-      'SELECT id, revision, generation FROM persisted_sessions',
-    ).all() as unknown as IndexedPersistedRow[]
+    const matches = compileSessionResultFilter(filters)
+    const skipped: SkippedSources = { count: 0, ids: new Set() }
+    const partial = await this._prewarm(signal, matches, budgetMs, skipped)
+    assertNotAborted(signal)
+    const persistedRows = this._indexedPersistedRows()
     const liveRows = db.prepare(
       'SELECT id, fingerprint, persisted, generation FROM temp.live_sessions',
     ).all() as unknown as IndexedLiveRow[]
     const persistedById = new Map(persistedRows.map(row => [row.id as SessionId, row]))
     const liveById = new Map(liveRows.map(row => [row.id as SessionId, row]))
-    const observation = await this._observeStable(persistedById, signal)
+    const observation = await this._observeStable(persistedById, signal, matches, partial, skipped)
     assertNotAborted(signal)
     const persistentChanges = observation.persistenceBinding.service === undefined
       ? []
@@ -490,12 +552,167 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
     if (pointerChanged) this._persistenceEpoch += 1
     this._localGeneration = nextLocalGeneration
     this._lastPersistenceIdentity = observation.persistenceBinding.identity
-    return observation.persistenceBinding
+    return { persistenceBinding: observation.persistenceBinding, partial, skippedUnreadable: skipped.count }
+  }
+
+  /**
+   * Commit warm-up work for exactly the persisted sources this request can
+   * match, stopping at the caller's latency budget.
+   *
+   * Two properties matter. Committing each source as it is read is what makes
+   * a budget stop resumable: the next identical call finds those revisions
+   * indexed and continues from the first unread source instead of redoing the
+   * whole corpus. Narrowing the candidate set to the request's own
+   * logical-session filters is what keeps an interactive call from reading
+   * history that provably cannot appear in its answer; skipping those sources
+   * cannot change the result, and a later request that widens the filters
+   * warms them then.
+   * @param signal - optional cancellation.
+   * @param matches - the request's compiled logical-session predicate: only
+   *   a source it accepts can contribute a hit.
+   * @param budgetMs - cooperative wall-clock budget for the read loop, or
+   *   `undefined` to warm every matching source.
+   * @returns true when the budget left matching sources unread, so no
+   *   observation may report a complete corpus.
+   */
+  private async _prewarm(
+    signal: AbortSignal | undefined,
+    matches: (record: SessionRecord) => boolean,
+    budgetMs: number | undefined,
+    skipped: SkippedSources,
+  ): Promise<boolean> {
+    const persistenceBinding = this._persistenceBinding
+    const persistence = persistenceBinding.service
+    if (persistence === undefined) return false
+    const deadline = budgetMs === undefined ? undefined : Date.now() + budgetMs
+    try {
+      const indexed = new Map(this._indexedPersistedRows().map(row => [row.id, row]))
+      const live = new Set(this.ctx.sessions.list().map(session => session.id))
+      const snapshots = await persistence.list(signal === undefined ? undefined : { signal })
+      assertNotAborted(signal)
+      const candidates = snapshots
+        .filter(snapshot => !live.has(snapshot.header.id))
+        .filter(snapshot => indexed.get(snapshot.header.id)?.revision !== snapshot.revision)
+        .filter(snapshot => matches({ header: snapshot.header, live: false, persisted: true }))
+        // Newest first: a budgeted stop then leaves the oldest history unread,
+        // which is the half a "find relevant prior work" answer needs least.
+        .sort((left, right) => right.header.createdAt - left.header.createdAt)
+      // One committed transaction per source: a stop can then never repeat
+      // work, and the commit itself costs no durable flush under the default
+      // WAL journal. The deadline is checked between sources, so the last
+      // started read may overrun the budget by its own duration.
+      for (const snapshot of candidates) {
+        if (deadline !== undefined && Date.now() >= deadline) return true
+        assertNotAborted(signal)
+        const loaded = await this._readSource(persistence, snapshot.header.id, signal)
+        if (loaded === undefined) {
+          skipped.count += 1
+          skipped.ids.add(snapshot.header.id)
+          continue
+        }
+        assertSessionHeadersCompatible(snapshot.header, loaded.header)
+        this._commitPrewarm(
+          snapshot.revision,
+          observeStoredSession(loaded.header, loaded.inheritedEventCount, loaded.events),
+        )
+      }
+      return false
+    } catch (error: unknown) {
+      if (isAbort(error) || signal?.aborted) {
+        throw new SessionQueryError('session-search aborted', 'SESSION_QUERY_ABORTED', {
+          cause: error,
+        })
+      }
+      if (this._persistenceBinding !== persistenceBinding) return false
+      if (error instanceof SessionQueryError) throw error
+      throw new SessionQueryError(
+        `session-search warm-up failed: ${errorMessage(error)}`,
+        'SESSION_QUERY_PERSISTENCE_FAILED',
+        { cause: error },
+      )
+    }
+  }
+
+  /**
+   * Read one stored log, tolerating a source that cannot be read.
+   *
+   * Cancellation and the tool's own typed failures still propagate: an aborted
+   * search must abort, and a caller-visible contract error must not be
+   * disguised as a missing source. Everything else is a defect of that one
+   * stored log, so it is counted for the answer and skipped instead of failing
+   * every readable match alongside it.
+   * @param persistence - the mounted persistence service.
+   * @param id - the stored session to read.
+   * @param signal - optional cancellation.
+   * @returns the stored log, or `undefined` when this source was skipped.
+   */
+  private async _readSource(
+    persistence: SessionPersistence,
+    id: SessionId,
+    signal: AbortSignal | undefined,
+  ): Promise<ColdSessionLog | undefined> {
+    try {
+      return await readColdSessionLog(persistence, id, signal)
+    } catch (error: unknown) {
+      if (isAbort(error) || signal?.aborted) throw error
+      if (error instanceof SessionQueryError) throw error
+      this.ctx.logger.warn(
+        `session-query-sqlite: skipping unreadable session "${id}": ${errorMessage(error)}`,
+      )
+      return undefined
+    }
+  }
+
+  /**
+   * Read the indexed persisted rows this reconcile compares against.
+   *
+   * Warm-up reads this before it decides what to read and reconciliation reads
+   * it again afterwards, so the two call sites need the same projection and the
+   * column list must have a single owner.
+   * @returns one row per indexed persisted session.
+   */
+  private _indexedPersistedRows(): IndexedPersistedRow[] {
+    return this._requireDb().prepare(
+      'SELECT id, revision, generation FROM persisted_sessions',
+    ).all() as unknown as IndexedPersistedRow[]
+  }
+
+  /** Write one prewarmed source and its generation bump in one committed transaction. */
+  private _commitPrewarm(revision: SessionPersistenceRevision, observed: ObservedSessionContent): void {
+    const db = this._requireDb()
+    let began = false
+    try {
+      db.exec('BEGIN IMMEDIATE')
+      began = true
+      const generation = this._mainGeneration() + 1
+      this._replacePersistedSession(observed, revision, generation)
+      db.prepare('UPDATE search_state SET global_generation = ? WHERE singleton = 1').run(generation)
+      db.exec('COMMIT')
+      this._globalGeneration = generation
+    } catch (error: unknown) {
+      /* v8 ignore next -- a BEGIN failure has no transaction to roll back; the common wrapper still reports it. */
+      if (began) {
+        /* v8 ignore next 5 -- ROLLBACK failure requires a SQLite double fault; the original failure remains actionable. */
+        try {
+          db.exec('ROLLBACK')
+        } catch (_rollbackFailed) {
+          // The original SQLite failure remains the actionable cause.
+        }
+      }
+      throw new SessionQueryError(
+        `session-search warm-up commit failed: ${errorMessage(error)}`,
+        'SESSION_QUERY_INDEX_FAILED',
+        { cause: error },
+      )
+    }
   }
 
   private async _observeStable(
     indexed: ReadonlyMap<SessionId, IndexedPersistedRow>,
     signal: AbortSignal | undefined,
+    matches: (record: SessionRecord) => boolean,
+    budgetExhausted: boolean,
+    skipped: SkippedSources,
   ): Promise<Observation> {
     for (let attempt = 0; attempt < STABLE_OBSERVATION_ATTEMPTS; attempt += 1) {
       assertNotAborted(signal)
@@ -513,6 +730,15 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
           persisted = materializePersistenceSnapshots(before)
           for (const entry of persisted.values()) {
             if (canReuseIndexed && indexed.get(entry.header.id)?.revision === entry.revision) continue
+            // A budgeted warm-up already spent its latency allowance on the
+            // sources it could reach; reading the rest here would defeat it.
+            if (budgetExhausted) continue
+            // Sources outside the request's own predicate cannot contribute a
+            // hit, so only the sources warm-up would have read may be read here.
+            if (!matches({ header: entry.header, live: false, persisted: true })) continue
+            // Warm-up already tried this source and could not read it; retrying
+            // here would double-count one broken log.
+            if (skipped.ids.has(entry.header.id)) continue
             // Skip work already shadowed by a live owner. The cold read is
             // non-mutating (interrupted turns are balanced in memory only), so
             // an owner attaching after this check cannot cause side effects;
@@ -520,10 +746,15 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
             // live-preferred.
             if (initiallyLive.has(entry.header.id) || this.ctx.sessions.get(entry.header.id) !== undefined) continue
             assertNotAborted(signal)
-            const loaded = await readColdSessionLog(persistence, entry.header.id, signal)
+            const loaded = await this._readSource(persistence, entry.header.id, signal)
             assertNotAborted(signal)
+            if (loaded === undefined) {
+              skipped.count += 1
+              skipped.ids.add(entry.header.id)
+              continue
+            }
             assertSessionHeadersCompatible(entry.header, loaded.header)
-            entry.loaded = observeSession(loaded.header, loaded.inheritedEventCount, loaded.events)
+            entry.loaded = observeStoredSession(loaded.header, loaded.inheritedEventCount, loaded.events)
           }
           assertNotAborted(signal)
           const afterSnapshots = await persistence.list(listOptions)
@@ -581,7 +812,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
   }
 
   private _replacePersistedSession(
-    entry: ObservedSession,
+    entry: ObservedSessionContent,
     revision: SessionPersistenceRevision,
     generation: number,
   ): void {
@@ -609,7 +840,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         document.type,
         document.time,
         document.surface,
-        Array.from(text).length,
+        countCodePoints(text),
       )
     }
   }
@@ -640,7 +871,7 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
         document.type,
         document.time,
         document.surface,
-        Array.from(text).length,
+        countCodePoints(text),
       )
     }
   }
@@ -737,8 +968,8 @@ export class SqliteSessionQueryEngine extends SessionQueryEngine {
       }
     }
     throw new SessionQueryError(
-      `session "${sessionId}" not found`,
-      'SESSION_QUERY_SESSION_NOT_FOUND',
+      `session history for "${sessionId}" is unavailable: the session is neither live nor indexed`,
+      'SESSION_QUERY_CORRUPT_SESSION',
     )
   }
 
@@ -872,6 +1103,33 @@ function selectedDocumentsParams(query: string, persistenceVisible: boolean): Ar
 function observeLive(session: Session): ObservedSession {
   // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
   return observeSession(session.header, session.inheritedEventCount, session.snapshotEvents())
+}
+
+/**
+ * Build the observation of a stored log.
+ *
+ * A persisted index row carries only the header, the inherited cut, and the
+ * derived documents, so this deliberately skips the two costs the live path
+ * needs and the stored path cannot use: detaching event objects and hashing
+ * the whole log into a live fingerprint. On a warm-up over a full workspace
+ * those two costs were more than half the wall clock.
+ * @param header - the header read with the log.
+ * @param inheritedEventCount - exact fork-inherited event count paired with `header`.
+ * @param events - the stored events, already owned by the read that produced them.
+ * @returns the observation of one stored source.
+ */
+function observeStoredSession(
+  header: SessionHeader,
+  inheritedEventCount: SessionLogOffset,
+  events: readonly SessionEvent[],
+): ObservedSessionContent {
+  return {
+    // The stored events are read-own; the header keeps a detached copy because
+    // a backend handle may retain it past the observation.
+    header: structuredClone(header),
+    inheritedEventCount,
+    documents: buildSessionEventSearchDocuments(header.id, events),
+  }
 }
 
 function observeSession(
