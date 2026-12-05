@@ -54,12 +54,18 @@ function admit(session: Session, assembly: PromptAssembly) {
   }
 }
 
-function needsRebuild(session: Session) {
+function committedState(session: Session) {
   return session.snapshotEvents().reduce(
     (state, event) => sectionAdmissionsDefinition.apply(state, event),
     sectionAdmissionsDefinition.init(session.header, session.inheritedEventCount),
-  ).needsRebuild
+  )
 }
+
+function needsRebuild(session: Session) {
+  return committedState(session).needsRebuild
+}
+
+const committedNames = (session: Session) => committedState(session).sections.map(section => section.name)
 
 async function rebuildCandidate(ctx: Context, session: Session): Promise<SystemMessage> {
   const compacted = Session.create(session.id, session.snapshotEvents(), session.header, session.inheritedEventCount)
@@ -388,6 +394,56 @@ describe('section admission', () => {
     }
     expect(await h.commit(h.session, { scope: key })).toEqual([parentFirst ? 'Child retired.' : 'Parent retired.'])
     expect(await h.commit(h.session, { scope: key })).toEqual([])
+  })
+
+  it('retires instructions whose owner stayed live outside the new scope chain', async () => {
+    const h = await harness()
+    const firstKey = { preset: 'a' }
+    let firstScope!: ReturnType<typeof createScope>
+    await h.ctx.plugin(Object.assign((inner: Context) => { firstScope = createScope(inner, firstKey) }, { inject: ['systemPrompt'] }))
+    firstScope.ctx.systemPrompt.section({ name: 'preset:a', order: 500, text: 'Preset A instructions.' })
+    expect(await h.commit(h.session, { scope: firstKey })).toEqual(['Preset A instructions.'])
+    expect(committedNames(h.session)).toEqual(['preset:a'])
+
+    const secondKey = { preset: 'b' }
+    let secondScope!: ReturnType<typeof createScope>
+    await h.ctx.plugin(Object.assign((inner: Context) => { secondScope = createScope(inner, secondKey) }, { inject: ['systemPrompt'] }))
+    secondScope.ctx.systemPrompt.section({ name: 'preset:b', order: 600, text: 'Preset B instructions.' })
+
+    // The first preset stays mounted; only the chain this assembly sees changed.
+    expect(await h.commit(h.session, { scope: secondKey }))
+      .toEqual(['The earlier instructions from preset:a no longer apply.\n\nPreset B instructions.'])
+    expect(committedNames(h.session)).toEqual(['preset:b'])
+    expect((await h.ctx.systemPrompt.assemble({ scope: firstKey })).sections.find(section => section.name === 'preset:a')?.retire)
+      .toBeUndefined()
+    const lastSections = h.session.snapshotEvents()
+      .flatMap(event => event.type === 'system/message' ? [event.data.message.source.sections ?? []] : [])
+      .at(-1)
+      ?.map(section => ({ name: section.name, state: section.state }))
+    expect(lastSections).toContainEqual({ name: 'preset:b', state: 'active' })
+    expect(lastSections).not.toContainEqual({ name: 'preset:a', state: 'active' })
+    await firstScope.dispose()
+    await secondScope.dispose()
+  })
+
+  it('keeps a shared section active while another live owner remains in the visible chain', async () => {
+    const h = await harness()
+    const key = { preset: 'shared' }
+    let scope!: ReturnType<typeof createScope>
+    await h.ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, key) }, { inject: ['systemPrompt'] }))
+    const releaseParent = h.ctx.systemPrompt.section({ name: 'shared', order: 500, text: 'Shared.' })
+    scope.ctx.systemPrompt.section({ name: 'shared', order: 600, text: 'Shared.' })
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Shared.'])
+
+    // Re-mounting the outer owner leaves the scoped definition effective.
+    releaseParent()
+    h.ctx.systemPrompt.section({ name: 'shared', order: 500, text: 'Shared.' })
+    expect(await h.commit(h.session, { scope: key })).toEqual([])
+    expect(committedNames(h.session)).toEqual(['shared'])
+    const retiredStates = h.session.snapshotEvents().flatMap(event =>
+      event.type === 'system/message' ? (event.data.message.source.sections ?? []).filter(section => section.state === 'retired') : [])
+    expect(retiredStates).toEqual([])
+    await scope.dispose()
   })
 
   it('discards transient overrides while preserving accepted candidates and inherited text', async () => {
@@ -1083,6 +1139,133 @@ describe('section admission', () => {
     await scope.dispose()
   })
 
+})
+
+describe('restored-session retirement', () => {
+  const retiredSections = (session: Session) => session.snapshotEvents()
+    .flatMap(event => event.type === 'system/message' ? (event.data.message.source.sections ?? []) : [])
+    .filter(section => section.state === 'retired')
+
+  const systemTexts = (session: Session) => session.snapshotEvents()
+    .flatMap(event => event.type === 'system/message' ? [event.data.message] : [])
+    .flatMap(message => message.content.flatMap(block => block.type === 'text' ? [block.text] : []))
+
+  // A scoped preset that outlives the restore is what a restored Session must not see.
+  async function mountPreset(ctx: Context, key: object, retirement: string) {
+    let scope!: ReturnType<typeof createScope>
+    await ctx.plugin(Object.assign((inner: Context) => { scope = createScope(inner, key) }, { inject: ['systemPrompt'] }))
+    scope.ctx.systemPrompt.section({ name: 'preset:a', order: 500, text: 'Preset A instructions.', retirement })
+    return scope
+  }
+
+  it('retires a committed name the restored Session chain no longer provides', async () => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+    expect(committedNames(h.session)).toEqual(['preset:a'])
+
+    // The committed definition is durable; the registrant's own notice text is not.
+    const restored = createSession(SessionId('restored'), h.session.snapshotEvents())
+    expect(await h.commit(restored)).toEqual(['The earlier instructions from preset:a no longer apply.'])
+    expect(committedNames(restored)).toEqual([])
+  })
+
+  it('replays a restored log without repeating the retirement', async () => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+    const restored = createSession(SessionId('restored-replay'), h.session.snapshotEvents())
+    expect(await h.commit(restored)).toEqual(['The earlier instructions from preset:a no longer apply.'])
+    expect(committedNames(restored)).toEqual([])
+
+    const replay = createSession(SessionId('replayed'), restored.snapshotEvents())
+    expect(await h.commit(replay)).toEqual([])
+    expect(retiredSections(replay)).toEqual([{ name: 'preset:a', state: 'retired', noticeIndex: [0] }])
+  })
+
+  it('keeps a restored name active while its owner is still in the visible chain', async () => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+
+    const restored = createSession(SessionId('restored-visible'), h.session.snapshotEvents())
+    expect(await h.commit(restored, { scope: key })).toEqual([])
+    expect(committedNames(restored)).toEqual(['preset:a'])
+  })
+
+  it('does not retire a name the restored Session never committed', async () => {
+    const h = await harness()
+    h.ctx.systemPrompt.section({ name: 'policy', order: 1, text: 'Policy.' })
+    expect(await h.commit()).toEqual(['Policy.'])
+    const seed = h.session.snapshotEvents()
+
+    // Registered only after the log was captured, so the projection never recorded it.
+    h.ctx.systemPrompt.section({ name: 'late', order: 2, text: 'Later instructions.' })
+    const restored = createSession(SessionId('restored-late'), seed)
+    expect(await h.commit(restored)).toEqual(['Later instructions.'])
+    expect(committedNames(restored)).toEqual(['policy', 'late'])
+    expect(retiredSections(restored)).toEqual([])
+  })
+
+  it('rebuilds the head without a retirement notice after compaction', async () => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+
+    const restored = createSession(SessionId('restored-rebuild'), h.session.snapshotEvents())
+    expect((await rebuildCandidate(h.ctx, restored)).content).toEqual([])
+
+    markCompaction(restored)
+    const assembly = await h.ctx.systemPrompt.assemble({ session: restored })
+    expect(needsRebuild(restored)).toBe(true)
+    expect(admittedMessages(assembly)[0]?.content).toEqual([])
+    await h.commit(restored, {}, assembly)
+    expect(needsRebuild(restored)).toBe(false)
+    expect(committedNames(restored)).toEqual([])
+    expect(systemTexts(restored).join('\n')).not.toContain('no longer apply')
+    expect(retiredSections(restored)).toEqual([])
+  })
+
+  it('retries a restored retirement without a second write', async () => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+
+    const restored = createSession(SessionId('restored-retry'), h.session.snapshotEvents())
+    const assembly = await h.ctx.systemPrompt.assemble({ session: restored })
+    expect(assembly.systemUpdates(false)).toHaveLength(1)
+    expect(await h.commit(restored, {}, assembly)).toEqual(['The earlier instructions from preset:a no longer apply.'])
+    expect(assembly.systemUpdates(true)).toEqual([])
+  })
+
+  // `init` ignores the inherited cut (src/projection.ts:29-31) and the fold here reads every
+  // snapshot event, so both cuts fold the same events: the case pins cut-independent retirement.
+  it.each([0, 'full'] as const)('retires an inherited name regardless of the seed cut: %s', async (cut) => {
+    const h = await harness()
+    const key = { preset: 'a' }
+    await mountPreset(h.ctx, key, 'Preset A retired.')
+    expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
+
+    const events = h.session.snapshotEvents()
+    const inherited = cut === 'full' ? events.length : 0
+    // A non-zero inherited cut is only valid on a seeded header.
+    const seedHeader = (id: string) => ({ ...h.session.header, id: SessionId(id), isSeeded: inherited > 0 })
+    const childId = `seed-cut-${cut}`
+    const child = Session.create(SessionId(childId), events, seedHeader(childId), SessionLogOffset(inherited))
+    expect(await h.commit(child)).toEqual(['The earlier instructions from preset:a no longer apply.'])
+    expect(retiredSections(child)).toEqual([{ name: 'preset:a', state: 'retired', noticeIndex: [0] }])
+
+    // The same seeded log keeps the name while its owner is still visible.
+    const visibleId = `seed-cut-visible-${cut}`
+    const visible = Session.create(SessionId(visibleId), events, seedHeader(visibleId), SessionLogOffset(inherited))
+    expect(await h.commit(visible, { scope: key })).toEqual([])
+    expect(retiredSections(visible)).toEqual([])
+  })
 })
 
 /** Messages an assembly would admit now, excluding the cleanup writes that precede a rebuilt head. */

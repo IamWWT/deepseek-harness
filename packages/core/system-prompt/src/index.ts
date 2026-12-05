@@ -92,8 +92,10 @@ export interface PromptSection {
   readonly replacement?: string
   /**
    * Literal notice, nonempty after trimming, sent when no visible registration remains
-   * to Sessions that previously admitted this name. The last disposed definition captured
-   * by the Session supplies the notice; omission uses a notice naming the section.
+   * to Sessions that previously admitted this name. The notice comes from the last definition
+   * the Session observed: the last disposed one when every owner left, otherwise the newest
+   * captured one, which also covers an owner that stays live outside that Session's visible
+   * scope chain. Omission uses a notice naming the section.
    * A remaining or newly registered definition is compared as ordinary source text.
    */
   readonly retirement?: string
@@ -101,7 +103,9 @@ export interface PromptSection {
 
 /**
  * Live Cordis registration shared with the Sessions that captured its definition.
- * Disposal order selects the final retirement notice when all captured owners leave.
+ * Disposal order selects the final retirement notice when all captured owners leave;
+ * an owner that stays live outside the visible scope chain also retires its name,
+ * and then the last captured definition supplies the notice.
  */
 interface SectionRegistration {
   readonly definition: PromptSection
@@ -719,29 +723,50 @@ export class SystemPrompt extends Service {
 
     const admittedNames = new Set(committed?.sections.map(section => section.name))
     for (const [name, registrations] of retained) {
-      let retiredDefinition: PromptSection | undefined
-      let lastDisposal = -1
-      for (const registration of registrations) {
-        const disposedAt = registration.disposedAt
-        if (disposedAt === undefined) {
-          // Any live owner keeps the logical source active, regardless of other disposals.
-          retiredDefinition = undefined
-          break
-        }
-        if (disposedAt > lastDisposal) {
-          retiredDefinition = registration.definition
-          lastDisposal = disposedAt
-        }
-      }
-      if (retiredDefinition === undefined) continue
+      // A registration in the visible chain owns this name; sectionByName already holds its
+      // effective definition, so an owner that was captured earlier can never retire it.
+      if (visibleRegistrations.has(name)) continue
       if (!admittedNames.has(name)) {
         retained.delete(name)
         continue
       }
-      sectionByName.set(name, {
-        name,
-        order: retiredDefinition.order,
-        text: retiredDefinition.retirement ?? `The earlier instructions from ${name} no longer apply.`,
+      // Nothing is visible for this name, but a captured owner may still be live in a layer
+      // outside this chain (a rebound preset generation). Sessions that admitted it keep
+      // hearing that the instructions no longer apply.
+      const retireSection = (definition: PromptSection): void => {
+        sectionByName.set(name, {
+          name,
+          order: definition.order,
+          text: definition.retirement ?? `The earlier instructions from ${name} no longer apply.`,
+          interpolate: false,
+          retire: true,
+        })
+      }
+      if (registrations.some(registration => registration.disposedAt === undefined)) {
+        // The last captured definition supplies the notice, the same rule assembly applies
+        // when several registrations share a name; a name leaves `retained` with its last registration.
+        for (const registration of registrations) retireSection(registration.definition)
+      } else {
+        // All captured owners left: the last disposal selects the notice.
+        const departed = registrations.filter(
+          (registration): registration is SectionRegistration & { disposedAt: number } =>
+            registration.disposedAt !== undefined,
+        )
+        retireSection(departed.reduce((selected, registration) =>
+          registration.disposedAt > selected.disposedAt ? registration : selected).definition)
+      }
+    }
+
+    // A Session restored from its log starts with an empty capture map, so the loop above
+    // cannot see names it admitted in an earlier process. The committed projection is the
+    // durable record of what this Session was told: a name it still marks active that no
+    // visible registration provides retires here with the definition-free notice.
+    for (const section of committed?.sections ?? []) {
+      if (visibleRegistrations.has(section.name) || sectionByName.has(section.name)) continue
+      sectionByName.set(section.name, {
+        name: section.name,
+        order: section.order,
+        text: `The earlier instructions from ${section.name} no longer apply.`,
         interpolate: false,
         retire: true,
       })
