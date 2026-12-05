@@ -9,7 +9,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent, AgentOptions, CreateAgentOptions } from '@deepseek-ai/dsh-agent'
 import type { SandboxMode } from '@deepseek-ai/dsh-sandbox'
-import type { Session } from '@deepseek-ai/dsh-session'
+import type { Session, SessionId } from '@deepseek-ai/dsh-session'
 import { PERSONA_PREFIX_SECTION } from '@deepseek-ai/dsh-system-prompt'
 import type { ToolRestriction } from '@deepseek-ai/dsh-tools'
 // Type-only: make `ctx.get('sandboxPolicy')`, `ctx.get('approval')`, and
@@ -33,6 +33,23 @@ export class SubagentDepthError extends SubagentError {
   constructor(public readonly attemptedDepth: number, public readonly maxDepth: number) {
     super(`subagent depth ${attemptedDepth} exceeds maxDepth ${maxDepth}`, 'DEPTH_EXCEEDED')
     this.name = 'SubagentDepthError'
+  }
+}
+
+/** Thrown when the creator's live direct children would exceed its fan-out cap; `code` is `FANOUT_LIMIT`. */
+export class SubagentFanoutError extends SubagentError {
+  /**
+   * @param parent - the direct creator whose budget is spent.
+   * @param current - its live direct children at admission.
+   * @param limit - the creator's `maxChildren`.
+   */
+  constructor(public readonly parent: SessionId, public readonly current: number, public readonly limit: number) {
+    super(
+      `subagent fan-out ${current + 1} exceeds maxChildren ${limit}: at most ${limit} live direct children`
+      + ' per parent (the tree-wide maxActiveSubagents limit is a separate cap)',
+      'FANOUT_LIMIT',
+    )
+    this.name = 'SubagentFanoutError'
   }
 }
 

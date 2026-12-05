@@ -50,3 +50,18 @@ export function assertSubagentMaxDepth(maxDepth: unknown): void {
     throw new TypeError('subagent maxDepth must be a non-negative safe integer')
   }
 }
+
+/**
+ * Reject a fan-out cap that cannot represent an exact number of live children.
+ * @param maxChildren - the optional runtime value to validate.
+ */
+export function assertSubagentMaxFanout(maxChildren: unknown): void {
+  if (maxChildren !== undefined && (
+    typeof maxChildren !== 'number'
+    || !Number.isSafeInteger(maxChildren)
+    || maxChildren < 0
+    || Object.is(maxChildren, -0)
+  )) {
+    throw new TypeError('subagent maxChildren must be a non-negative safe integer')
+  }
+}

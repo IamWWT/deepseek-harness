@@ -10,7 +10,7 @@
 import type { Context } from '@deepseek-ai/cordis'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { ConsumedWork } from '@deepseek-ai/dsh-agent'
-import type { SubagentResult, SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
+import type { SubagentOrphanedSettlement, SubagentResult, SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
 
 /**
  * Publish one notification with per-listener exception containment. Run edges
@@ -24,6 +24,7 @@ import type { SubagentResult, SubagentRunEndInfo, SubagentRunInfo } from './type
 export type LifecycleEmitter = {
   (name: 'subagent/start', info: SubagentRunInfo, parent: Agent): void
   (name: 'subagent/end', info: SubagentRunEndInfo, parent: Agent): void
+  (name: 'subagent/late-settlement-orphaned', info: SubagentOrphanedSettlement, parent: Agent): void
   (name: 'subagent/provider-removed', info: string): void
 }
 
@@ -41,8 +42,8 @@ export function createLifecycleEmitter(
   carrier: (parent: Agent) => object,
 ): LifecycleEmitter {
   return (
-    name: 'subagent/start' | 'subagent/end' | 'subagent/provider-removed',
-    info: SubagentRunInfo | SubagentRunEndInfo | string,
+    name: 'subagent/start' | 'subagent/end' | 'subagent/late-settlement-orphaned' | 'subagent/provider-removed',
+    info: SubagentRunInfo | SubagentRunEndInfo | SubagentOrphanedSettlement | string,
     parent?: Agent,
   ): void => {
     const dispatchArgs: unknown[] = parent === undefined

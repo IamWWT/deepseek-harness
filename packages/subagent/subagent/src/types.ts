@@ -21,6 +21,43 @@ export interface SubagentCapacity {
   readonly limit: number
 }
 
+/**
+ * Recorded when a settled child's result has no live recipient left: its direct
+ * creator settled and every ancestor above it is gone too. Dropping such a
+ * result silently would make a superseded conclusion unobservable, so the seam
+ * publishes this instead of the notice.
+ *
+ * Decision: the direct creator is never woken for a late result. Settling it
+ * already ran `handle.dispose()` and `resident.delete`, so no request exists to
+ * wake and no system-prompt section can be read; the result is re-routed to the
+ * nearest live ancestor `ρ(a)` instead, and this record is the last resort.
+ */
+export interface SubagentOrphanedSettlement {
+  /** Durable id of the child whose result had nowhere to go. */
+  readonly childId: SessionId
+  /** Its creation ancestry, from the subagent tree root to its direct creator; every member is gone. */
+  readonly ancestors: readonly SessionId[]
+  /** First line of its closing output, bounded for a diagnostic record. */
+  readonly summary: string
+  /** Why the epoch ended, so an orphaned failure is not read as success. */
+  readonly stopReason: SubagentStopReason
+}
+
+/**
+ * Observed delegation progress of one live tree member: how much of its subtree
+ * is still running, and whether its conclusion can still be superseded.
+ */
+export interface SubagentProgress {
+  /** Live descendants at any depth, including startups that have not published yet. */
+  readonly outstanding: number
+  /**
+   * Idle with no live descendants: its own result is final, not provisional.
+   * Observation only — settlement does not wait for this, and it is not a
+   * forwarding gate; late results are relayed whether or not it ever holds.
+   */
+  readonly quiescent: boolean
+}
+
 /** Identifies one subagent residency epoch across its lifecycle event pair. */
 export type SubagentRunId = Branded<'SubagentRunId'>
 
@@ -196,6 +233,16 @@ export interface SubagentStartRequest {
    * start otherwise.
    */
   readonly maxDepth?: number
+  /**
+   * Optional cap on the child's own live direct children — how many delegations
+   * it may have active at once, released as each one settles. The host manager
+   * enforces it and `undefined` means unlimited, so this is not a provider
+   * capability: a provider that sees it ignores it. It gates new delegations
+   * only: a cold resume rebuilds an existing child without passing the gate, so
+   * this is not a hard cap on live children (see the fan-out note in
+   * `docs/subsystems/subagent.md`).
+   */
+  readonly maxChildren?: number
 }
 
 /** Provider-facing request with an absolute directory selected before startup. */
@@ -292,6 +339,19 @@ export interface SubagentResult {
   readonly diagnostic?: string
   /** Why the run ended. A non-`completed` reason means `output` may be partial. */
   readonly stopReason: SubagentStopReason
+  /**
+   * `true` when this conclusion was formed while it still had unfinished
+   * descendants, so a later result can supersede it. Late results are re-routed
+   * to the nearest live ancestor `ρ(a)` of the settling child rather than to the
+   * child's direct creator: settling that creator already disposed its handle and
+   * removed it from residency, so there is nothing left to wake. The flag stays
+   * on this receipt either way, including when `ρ(a)` does not exist and the
+   * result is published as a {@link SubagentOrphanedSettlement}. It does not
+   * distinguish a descendant's success from failure, and the paths that leave a
+   * provisional conclusion with no sequel are listed under "Known boundaries" in
+   * `docs/subsystems/subagent.md`.
+   */
+  readonly provisional?: true
 }
 
 /**

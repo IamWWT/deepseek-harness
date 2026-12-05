@@ -129,6 +129,46 @@ function settlementSummary(childName: string, stopReason: SubagentResult['stopRe
 }
 
 /**
+ * Build the one-line increment delivered upward when a child settles after the
+ * layer that started it already settled: its provisional conclusion can now be
+ * superseded, and that layer is no longer running to forward this itself.
+ * @param childId - durable child session id recorded as the sender.
+ * @param childName - model-facing child name used in the notice text.
+ * @param settledParentId - the direct creator that already settled and left.
+ * @param terminal - recorded terminal state for the settled Activation.
+ * @param continuable - whether the child can accept another task.
+ * @returns the durable user-message representation relayed to the nearest live ancestor.
+ */
+export function createLateSettlementMessage(
+  childId: SessionId,
+  childName: string,
+  settledParentId: SessionId,
+  terminal: SubagentResult,
+  continuable: boolean,
+): ReturnType<typeof createUserMessage> {
+  const closing = terminal.output.flatMap(block =>
+    block.type === 'text' && block.text.trim().length > 0 ? [block.text.trim().split('\n')[0]] : [],
+  )
+  const headline = closing[0] ?? 'no closing message'
+  const state = settlementSummary(childName, terminal.stopReason, continuable)
+  return createUserMessage({
+    content: [{
+      type: 'text' as const,
+      text: `${state} It finished after the agent that started it (${settledParentId}) had already `
+        + 'reported a provisional conclusion, and that agent is no longer running, so this later result '
+        + `is reported here: ${headline}`,
+    }],
+    source: {
+      kind: 'subagent-settled' as const,
+      form: 'notice' as const,
+      summary: boundContextSummary(`${childName} finished after its parent settled`),
+      stopReason: terminal.stopReason,
+      senderSessionId: childId,
+    },
+  })
+}
+
+/**
  * Build the runtime-owned settlement notice from the child's nonempty closing text.
  * @param childId - durable child session id recorded as the sender.
  * @param childName - model-facing child name used in the notice text.
@@ -164,6 +204,13 @@ export function createSettlementMessage(
         ? [{ type: 'text' as const, text: `Structured result: ${JSON.stringify(terminal.structured)}` }] : [],
       ...terminal.diagnostic !== undefined
         ? [{ type: 'text' as const, text: terminal.diagnostic }] : [],
+      ...terminal.provisional === true
+        ? [{
+          type: 'text' as const,
+          text: 'This conclusion is provisional: work it delegated was still running when it finished, '
+            + 'and later results are reported here as increments.',
+        }]
+        : [],
     ],
     source: {
       kind: 'subagent-settled' as const,

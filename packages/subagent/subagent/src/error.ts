@@ -41,6 +41,8 @@ export type SubagentErrorCode =
   | 'DEPTH_EXCEEDED'
   /** A runtime delegation depth is not a non-negative safe integer. */
   | 'INVALID_DEPTH'
+  /** Starting the child would exceed its creator's live direct-child cap; thrown as `SubagentFanoutError`. */
+  | 'FANOUT_LIMIT'
   /** An out-of-process child's working directory is relative or not enterable. */
   | 'INVALID_CWD'
   /** A local child cannot start because the working-directory service is absent. */

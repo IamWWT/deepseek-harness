@@ -60,6 +60,8 @@ import type {
   SubagentActivationSpec,
   SubagentInterruptAuthority,
   SubagentMemberNames,
+  SubagentOrphanedSettlement,
+  SubagentProgress,
   SubagentProvider,
   SubagentRunEndInfo,
   SubagentRunInfo,
@@ -67,7 +69,7 @@ import type {
   SubagentStartRequest,
 } from './types.ts'
 import { SubagentError } from './error.ts'
-import { assertSubagentMaxDepth } from './depth.ts'
+import { assertSubagentMaxDepth, assertSubagentMaxFanout } from './depth.ts'
 import { createLifecycleEmitter } from './lifecycle.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import SubagentManager from './manager.ts'
@@ -114,7 +116,7 @@ export type {
 } from './descriptor.ts'
 export { STRUCTURED_OUTPUT_TOOL } from './structured.ts'
 export { SubagentError, type SubagentErrorCode } from './error.ts'
-export { assertSubagentMaxDepth, delegationDepthOf } from './depth.ts'
+export { assertSubagentMaxDepth, assertSubagentMaxFanout, delegationDepthOf } from './depth.ts'
 export {
   appendDelegatedPolicyOverrides,
   applyChildComposition,
@@ -124,12 +126,15 @@ export {
   resolveChildAgentOptions,
   resolveChildDepth,
   SubagentDepthError,
+  SubagentFanoutError,
 } from './child-agent.ts'
 export type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 export type { AgentMessageSource, SubagentSettledMessageSource } from './continuation-messages.ts'
 export type * from './control-types.ts'
 export type { SubagentDescendantListEntry } from './list-children.ts'
-export type { SubagentRunEndInfo, SubagentRunInfo } from './types.ts'
+export type {
+  SubagentOrphanedSettlement, SubagentProgress, SubagentRunEndInfo, SubagentRunInfo,
+} from './types.ts'
 export type { SubagentCatalogEntry, SubagentIdentityProjection, SubagentTimingProjection } from './projection-types.ts'
 
 declare module '@deepseek-ai/cordis' {
@@ -168,6 +173,14 @@ declare module '@deepseek-ai/cordis' {
      * @mode emit
      */
     'subagent/end'(this: Scoped<SubagentRuntime>, info: SubagentRunEndInfo): void
+    /**
+     * A settled child's result had no live recipient: its direct creator settled
+     * and every ancestor above it is gone. Published instead of silently
+     * dropping the result, so a superseded conclusion stays observable.
+     * @param info - the orphaned child, its dead ancestry, and its closing summary.
+     * @mode emit
+     */
+    'subagent/late-settlement-orphaned'(this: Scoped<SubagentRuntime>, info: SubagentOrphanedSettlement): void
   }
 }
 
@@ -279,6 +292,7 @@ export class SubagentRuntime extends TypertRemoteService {
       throw new SubagentError('reserved child ids require a local backend', 'UNSUPPORTED_CAPABILITY')
     }
     assertSubagentMaxDepth(spec.maxDepth)
+    assertSubagentMaxFanout(spec.maxChildren)
     this.assertCapabilities(provider, spec)
     const manager = this.requireManager()
     if (this.ctx.get('agents')?.get(spec.parent.id) !== spec.parent) {
@@ -317,6 +331,15 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   capacityOf(caller: Agent): SubagentCapacity {
     return this.requireManager().capacityOf(caller)
+  }
+
+  /**
+   * Observe a live tree member's delegation progress.
+   * @param caller - exact live root or resident tree member.
+   * @returns outstanding live descendants and whether its conclusion is final.
+   */
+  progressOf(caller: Agent): SubagentProgress {
+    return this.requireManager().progressOf(caller)
   }
 
   /**

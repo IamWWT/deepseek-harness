@@ -22,11 +22,11 @@ import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-se
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import {
   appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides,
-  childSessionMeta, resolveChildAgentOptions, resolveChildDepth,
+  childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentFanoutError,
 } from './child-agent.ts'
 import type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 import {
-  createAgentMessage, createSettlementMessage, withResultDeliveryGuidance,
+  createAgentMessage, createLateSettlementMessage, createSettlementMessage, withResultDeliveryGuidance,
 } from './continuation-messages.ts'
 import { installSubagentArchiveAdmission } from './archive-admission.ts'
 import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor.ts'
@@ -43,6 +43,7 @@ import type {
   ContinuableCreateRequest, ContinuableCreateSpec, SubagentInterruptAuthority, SubagentCapacity,
   SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
+  SubagentProgress,
 } from './types.ts'
 import { attachStructuredRuntime } from './structured.ts'
 import type { StructuredAttachment } from './structured.ts'
@@ -81,6 +82,16 @@ interface MaterializeBase {
   path: string | undefined
   signal: AbortSignal
   delivery?: 'parent' | 'caller' | undefined
+}
+
+/** Admission inputs a startup passes to `trackStartup` before its first await. */
+interface StartupBudget {
+  /** Exact live creator whose fan-out budget covers the new child, absent when restoring an existing child. */
+  readonly parent?: Agent | undefined
+  /** The creator's cap on live direct children, absent or undefined when unlimited. */
+  readonly maxChildren?: number | undefined
+  /** Verified creation ancestry, from the subagent tree root to the direct creator. */
+  readonly ancestors: readonly SessionId[]
 }
 
 /** Creation inputs for a local residency or one external backend execution. */
@@ -125,6 +136,21 @@ type MaterializeInputs = MaterializeBase & (
  */
 interface Materialization {
   readonly root: Agent
+  /**
+   * Exact live creator whose live direct-child budget admitted this startup,
+   * or undefined when the startup restores an existing child. Identity, not an
+   * id: the fan-out census compares the creator that delegated.
+   */
+  readonly parent: Agent | undefined
+  /** The creator's cap observed at admission, retained with the claimed startup. */
+  readonly maxChildren: number | undefined
+  /** Verified creation ancestry of the claimed child, from the tree root to its direct creator. */
+  readonly ancestors: readonly SessionId[]
+  /**
+   * Set once the child joins {@link SubagentManager.resident}: the residency
+   * census owns it from then on, so the startup must stop counting it again.
+   */
+  published: boolean
   readonly settled: Promise<void>
   readonly controller: AbortController
 }
@@ -136,6 +162,16 @@ type SettlementState = 'closed' | 'retry' | 'wait' | 'ready'
 type SettlementAttempt =
   | Exclude<SettlementState, 'ready'>
   | { readonly done: Promise<void> }
+
+/** Render the first line of a settled child's closing output, bounded for a diagnostic record. */
+function firstLineOf(terminal: SubagentResult): string {
+  for (const block of terminal.output) {
+    if (block.type !== 'text') continue
+    const line = block.text.trim().split('\n')[0]
+    if (line !== undefined && line.length > 0) return line.slice(0, 200)
+  }
+  return 'no closing message'
+}
 
 /** Render only the safe outer message from execution or teardown failures. */
 function failureMessage(error: unknown): string {
@@ -352,7 +388,8 @@ export class SubagentManager {
     path: string | undefined,
   ): Promise<SubagentActivation & { messageId: MessageId }> {
     const parent = spec.parent
-    return this.trackStartup(ancestry.root, spec.signal, async (signal) => {
+    const budget = { parent, maxChildren: spec.maxChildren, ancestors: ancestry.ancestors }
+    return this.trackStartup(ancestry.root, spec.signal, budget, async (signal, startup) => {
       const persistence = spec.delivery === 'caller' ? this.ctx.get('sessionPersistence') : this.requirePersistence()
       const childId = spec.childId ?? brandString<SessionId>(randomUUID())
       this.assertChildIdAvailable(childId)
@@ -420,6 +457,10 @@ export class SubagentManager {
           delivery: spec.delivery,
           outputSchema: spec.outputSchema,
         })
+        // Residency owns the child's fan-out accounting from here on; keeping
+        // the claimed startup counted too would make the creator's live count
+        // see this one child twice.
+        startup.published = true
         established = activation
         const child = requireLocalActivation(activation).handle.agent
         const childHeader = child.session.header
@@ -477,7 +518,8 @@ export class SubagentManager {
   ): Promise<SubagentActivation> {
     const { provider, delivery, childId: _childId, name: _name, ...request } = spec
     const parent = request.parent
-    return this.trackStartup(ancestry.root, spec.signal, async (signal) => {
+    const budget = { parent, maxChildren: spec.maxChildren, ancestors: ancestry.ancestors }
+    return this.trackStartup(ancestry.root, spec.signal, budget, async (signal, startup) => {
       let activation: Activation | undefined
       try {
         const cwd = await this.resolveDirectory(spec, signal)
@@ -492,6 +534,10 @@ export class SubagentManager {
             ...request, cwd, signal,
           }),
         })
+        // Residency owns the child's fan-out accounting from here on; keeping
+        // the claimed startup counted too would make the creator's live count
+        // see this one child twice.
+        startup.published = true
         this.assertAdmitting(parent)
         signal.throwIfAborted()
         if (reservation !== undefined) {
@@ -689,7 +735,10 @@ export class SubagentManager {
       ;({ root, ancestors } = await this.resolveCreationAncestry(source, signal))
     }
     this.authorizeSelection(childId, root, ancestors, authority)
-    return this.trackStartup(root, signal, async (signal) => {
+    // Selecting a model restores or updates an existing child instead of
+    // delegating a new one, so it claims no fan-out budget and announces no
+    // creation ancestry: a pending selection must not read as a live child.
+    return this.trackStartup(root, signal, { ancestors: [] }, async (signal) => {
       while (true) {
         const result = await this.locks.run(childId, async () => {
           signal.throwIfAborted()
@@ -904,21 +953,93 @@ export class SubagentManager {
     })
   }
 
-  /** Keep subagent tree shutdown and host waits joined to preparation, publication, and rollback. */
-  private trackStartup<T>(root: Agent, signal: AbortSignal, start: (signal: AbortSignal) => Promise<T>): Promise<T> {
+  /**
+   * Keep subagent tree shutdown and host waits joined to preparation, publication, and rollback.
+   * @param root - subagent tree root whose admission and teardown own this startup.
+   * @param signal - caller cancellation, joined with this startup's own controller.
+   * @param budget - creator, fan-out cap, and creation ancestry observed synchronously.
+   * @param start - preparation and publication bound to the joined cancellation.
+   */
+  private trackStartup<T>(
+    root: Agent,
+    signal: AbortSignal,
+    budget: StartupBudget,
+    start: (signal: AbortSignal, startup: Materialization) => Promise<T>,
+  ): Promise<T> {
+    const { parent, maxChildren } = budget
     this.assertAdmitting(root)
     signal.throwIfAborted()
+    // Fan-out is admitted here rather than at the tool entry: one turn may
+    // delegate several children in the same tick, and this is the one
+    // synchronous window every startup path (local and external) passes
+    // through. Nothing awaits between the census and the claim below, so a
+    // concurrent startup cannot observe a stale count and slip past the cap.
+    if (parent !== undefined && maxChildren !== undefined) {
+      const current = this.liveChildrenOf(parent)
+      if (current >= maxChildren) throw new SubagentFanoutError(parent.id, current, maxChildren)
+    }
     const settled = Promise.withResolvers<void>()
     const controller = new AbortController()
-    const materialization: Materialization = { root, settled: settled.promise, controller }
+    const materialization: Materialization = {
+      root, parent, maxChildren, ancestors: budget.ancestors, published: false,
+      settled: settled.promise, controller,
+    }
     this.materializations.add(materialization)
-    return start(AbortSignal.any([signal, controller.signal])).catch((error: unknown) => {
+    return start(AbortSignal.any([signal, controller.signal]), materialization).catch((error: unknown) => {
       if (error instanceof Error && error.name === 'AbortError') this.assertAdmitting(root)
       throw error
     }).finally(() => {
       this.materializations.delete(materialization)
       settled.resolve()
     })
+  }
+
+  /**
+   * Count a creator's live direct children: published residencies plus the
+   * startups it already claimed but that have not joined residency yet. A child
+   * is in exactly one of those sets, so the count is exact.
+   * @param parent - exact live creator.
+   * @returns its current number of live direct children.
+   */
+  private liveChildrenOf(parent: Agent): number {
+    let active = 0
+    for (const activation of this.resident.values()) {
+      // Ancestry runs from the subagent tree root to the direct creator.
+      if (activation.ancestors.at(-1) === parent.id) active += 1
+    }
+    for (const materialization of this.materializations) {
+      if (materialization.parent === parent && !materialization.published) active += 1
+    }
+    return active
+  }
+
+  /**
+   * Count a Session's live descendants: resident activations below it plus the
+   * startups it claimed that have not joined residency yet. Shares the same two
+   * structures as the fan-out census — there is no second ledger.
+   * @param sessionId - the agent whose subtree is observed.
+   * @returns the number of its live descendants, at any depth.
+   */
+  private liveDescendantsOf(sessionId: SessionId): number {
+    let active = 0
+    for (const activation of this.resident.values()) {
+      if (activation.ancestors.includes(sessionId)) active += 1
+    }
+    for (const materialization of this.materializations) {
+      if (materialization.ancestors.includes(sessionId)) active += 1
+    }
+    return active
+  }
+
+  /**
+   * Observe a live member's delegation progress: how much of its subtree is
+   * still running, and whether its own conclusion can still be superseded.
+   * @param caller - exact live root or resident tree member.
+   * @returns outstanding live descendants and whether the caller is quiescent.
+   */
+  progressOf(caller: Agent): SubagentProgress {
+    const outstanding = this.liveDescendantsOf(caller.id)
+    return { outstanding, quiescent: outstanding === 0 && caller.status === 'idle' }
   }
 
   /**
@@ -1305,7 +1426,13 @@ export class SubagentManager {
     this.resident.delete(childId)
     activation.releaseSlot()
     const terminal: SubagentResult = failure === undefined ? result : { output: [], stopReason: 'error' }
-    this.notifySettlement(activation, result)
+    // A settle that leaves live descendants closes this epoch but cannot be the
+    // final word: the results still owed travel upward when they arrive, so the
+    // conclusion this parent receives is explicitly provisional.
+    const delivered: SubagentResult = this.liveDescendantsOf(childId) === 0
+      ? result
+      : { ...result, provisional: true }
+    this.notifySettlement(activation, delivered)
     // The sole end publication follows resource release and parent notification,
     // before result delivery.
     if (!activation.maintenance) {
@@ -1315,25 +1442,65 @@ export class SubagentManager {
         ...terminal.output.length === 0 ? {} : { lastAssistantMessage: terminal.output },
       }, activation.root)
     }
-    if (resultFailure === undefined) activation.result.resolve(result)
+    if (resultFailure === undefined) activation.result.resolve(delivered)
     else activation.result.reject(resultFailure.error)
     if (failure !== undefined) throw failure
   }
 
-  /** Deliver the captured execution result to the durable direct parent after cleanup. */
+  /**
+   * Deliver one settled child's result after cleanup. The direct parent receives
+   * the full settlement notice; when that parent has already settled and left —
+   * its own conclusion was provisional — the result goes to the nearest live
+   * ancestor as a one-line increment instead of being dropped.
+   */
   private notifySettlement(activation: Activation, terminal: SubagentResult): void {
     if (!activation.accepted || activation.delivery === 'caller') return
     try {
-      const parentId = activation.ancestors.at(-1) as SessionId
-      const parent = this.ctx.agents.get(parentId)
-      if (parent === undefined || parent.ctx.fiber.state !== FiberState.ACTIVE
-        || this.rootOf(parent) !== activation.root) return
-      const message = createSettlementMessage(
-        activation.childId, agentAddress(activation.path, activation.childId), terminal,
-        activation.kind === 'local', activation.kind === 'local' && activation.omitClosingText,
-      )
+      const recipient = this.settlementRecipient(activation)
+      if (recipient === undefined) {
+        // Every ancestor is gone, so no live layer can take this result. A
+        // silent drop would make the superseded conclusion unobservable, so the
+        // seam records it instead; the child's own receipt still carries
+        // `provisional` when it was formed above unfinished descendants.
+        const orphaned = {
+          childId: activation.childId,
+          ancestors: activation.ancestors,
+          summary: firstLineOf(terminal),
+          stopReason: terminal.stopReason,
+        }
+        // The lifecycle edge reaches listeners; this stable line is the record a
+        // maintainer can grep after the fact, because no live session exists to
+        // carry a durable notice.
+        this.ctx.logger.warn(
+          `subagent late settlement orphaned: child=${orphaned.childId} `
+          + `stopReason=${orphaned.stopReason} ancestors=${orphaned.ancestors.join('>')} `
+          + `summary=${JSON.stringify(orphaned.summary)}`,
+        )
+        this.host.emitLifecycle('subagent/late-settlement-orphaned', orphaned, activation.root)
+        return
+      }
+      const { parent, direct } = recipient
+      const childName = agentAddress(activation.path, activation.childId)
+      const message = direct
+        ? createSettlementMessage(
+          activation.childId, childName, terminal,
+          activation.kind === 'local', activation.kind === 'local' && activation.omitClosingText,
+        )
+        : createLateSettlementMessage(
+          activation.childId, childName, activation.ancestors.at(-1) as SessionId, terminal,
+          activation.kind === 'local',
+        )
       if (this.closingTeardownFor(parent) !== undefined) {
-        parent.inject(message)
+        // A direct parent still records the notice durably: it is the layer that
+        // owns this result. A widened recipient does not — queuing there would
+        // inject into a closing root or start a turn while the tree drains.
+        if (direct) {
+          parent.inject(message)
+          return
+        }
+        this.ctx.logger.warn(
+          `subagent "${activation.childId}" late notice was dropped: its relay recipient is closing`,
+        )
         return
       }
       this.sendWaking(parent, message, parent.status === 'idle' ? 'queue' : 'steer')
@@ -1343,6 +1510,30 @@ export class SubagentManager {
         + errorChain(error),
       )
     }
+  }
+
+  /**
+   * Resolve who receives one settled child's result: its direct parent, or the
+   * nearest live ancestor above a parent that already settled. Settling is once
+   * per residency epoch (close() is memoized), so a late result is relayed at
+   * most once and never for a second time.
+   * @param activation - the settled child's residency epoch.
+   * @returns the live recipient and whether it is the direct parent.
+   */
+  private settlementRecipient(activation: Activation): { parent: Agent; direct: boolean } | undefined {
+    const ancestry = [...activation.ancestors].reverse()
+    for (const sessionId of ancestry) {
+      const parent = this.ctx.agents.get(sessionId)
+      if (parent === undefined || parent.ctx.fiber.state !== FiberState.ACTIVE) continue
+      // A closing member still answers `ACTIVE` and still sits in `resident`
+      // until its handle disposal finishes, but it accepts no input: crediting
+      // it would turn this result into a swallowed ACTIVATION_CLOSING error and
+      // the increment would never reach the layer above it.
+      if (this.resident.get(sessionId)?.closing !== undefined) continue
+      if (this.rootOf(parent) !== activation.root) return undefined
+      return { parent, direct: sessionId === ancestry[0] }
+    }
+    return undefined
   }
 
   /** Request a best-effort final session flush before closing natural-settlement admission. */
@@ -1427,7 +1618,10 @@ export class SubagentManager {
   private async restoreTarget(
     root: Agent, childId: SessionId, signal: AbortSignal, maintenanceSelection?: ModelSelection,
   ): Promise<Activation> {
-    return this.trackStartup(root, signal, async (signal) => {
+    // Restoration re-establishes an existing child instead of delegating a new
+    // one: its recorded creator may be gone, so no fan-out budget applies and
+    // its persisted ancestry is resolved below rather than claimed here.
+    return this.trackStartup(root, signal, { ancestors: [] }, async (signal) => {
       using source = await this.observeContinuation(childId, signal)
       this.assertAdmitting(root)
       const ownEvents = source.events.slice(source.inheritedEventCount)

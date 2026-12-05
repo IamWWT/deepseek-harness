@@ -4426,7 +4426,7 @@ describe('continuable settlement delivery', () => {
     }
   })
 
-  it('drops the notice without disturbing teardown when the parent is gone', async () => {
+  it('records the notice without disturbing teardown when the parent is gone', async () => {
     const releaseChild = Promise.withResolvers<undefined>()
     const adapter = new GatedAdapter([{ chunks: textResponse('answer'), gate: releaseChild.promise }])
     const { ctx } = await setupWith(adapter)
@@ -4444,7 +4444,11 @@ describe('continuable settlement delivery', () => {
     await host.dispose()
     await waitNoActivation(ctx, started.childId)
     await vi.waitFor(() => { expect(ends).toHaveLength(1) })
-    expect(warnings).toEqual([])
+    // A settled result with no live recipient is recorded, never dropped
+    // silently: the orphan line is the maintainer-visible trace of it.
+    expect(warnings).toHaveLength(1)
+    expect(warnings[0]).toContain('subagent late settlement orphaned:')
+    expect(warnings[0]).toContain(`child=${started.childId}`)
   })
 
   it('logs a rejected notice instead of failing the child\'s teardown', async () => {
