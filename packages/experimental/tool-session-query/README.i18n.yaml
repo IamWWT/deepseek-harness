@@ -23,6 +23,15 @@
 /deepseek-ai-dsh-tool-session-query/use-this-package/configuration:
   en: 86517fff7b539e7d
   zh: 46a37ee4f8e81b22
+/deepseek-ai-dsh-tool-session-query/use-this-package/cold-index-latency-budget:
+  en: 25545df26d4346a2
+  zh: 87606849c9e7f328
+/deepseek-ai-dsh-tool-session-query/use-this-package/bounded-hit-titles:
+  en: a4132bb206230a3a
+  zh: a04193dd46328a8c
+/deepseek-ai-dsh-tool-session-query/use-this-package/unreadable-sources:
+  en: c02288d0f3c4c818
+  zh: 02cb0faa1ad319aa
 /deepseek-ai-dsh-tool-session-query/use-this-package/what-the-model-can-do:
   en: 560d8d66f8301213
   zh: f4f963d61df8d3a4
@@ -78,8 +87,8 @@
   en: beaabb79f229692a
   zh: 8573891441963be4
 /deepseek-ai-dsh-tool-session-query/model-experience/tool-results/what-the-model-sees:
-  en: 8a5d8fda38ed6940
-  zh: 84c4047bb8127719
+  en: 09bf4100b72944ce
+  zh: 736a1b2680181e4e
 /deepseek-ai-dsh-tool-session-query/model-experience/tool-results/token-effect:
   en: 8078153192ce8c6b
   zh: 839e94c31f741241
@@ -87,8 +96,8 @@
   en: 9dbeb5d10d26d110
   zh: 277d8574207bcb90
 /deepseek-ai-dsh-tool-session-query/known-limitations-and-deferred-work:
-  en: 6aaaf928811fde0d
-  zh: ee1735af14560915
+  en: 7bcee73aac4b2658
+  zh: 30a6338a73b399f0
 /deepseek-ai-dsh-tool-session-query/known-limitations-and-deferred-work/dev-note:
   en: d2f0d68fe29fb750
   zh: 323d21ee73a9e3f6

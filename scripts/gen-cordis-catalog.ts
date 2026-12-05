@@ -901,6 +901,8 @@ export const LINK_MAP: Readonly<Record<string, string>> = {
   SubagentCapacity: 'subagent.md',
   SubagentCatalogEntry: 'subagent.md',
   SubagentCatalogState: 'subagent.md',
+  SubagentProgress: 'subagent.md',
+  SubagentOrphanedSettlement: 'subagent.md',
   SessionLogUploadRequest: 'session.md',
   SessionLogUploadExclusion: 'session.md',
   SessionProjectionsRequest: 'session.md',

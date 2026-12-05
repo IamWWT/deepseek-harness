@@ -85,7 +85,8 @@ This section explains the design decisions behind the backend and points at the 
 The backend is built on one separation and three commitments:
 
 - **Derived index, never the source store.** The FTS rows live in a dedicated disposable database; the session-persistence database is never opened here.
-- **Live-preferred observation.** One serialized state machine compares persistence snapshot revisions, reads only new or changed logs through short-lived read handles, and reconciles in one transaction, so a search reflects the newest stable state.
+- **Live-preferred observation.** One serialized state machine compares persistence snapshot revisions and reads only new or changed logs through short-lived read handles, so a search reflects the newest stable state.
+- **Bounded, resumable warm-up.** Only sources the request's own logical-session filters accept are read, each one is committed in its own transaction, and an optional `indexBudgetMs` stops the warm-up between sources. A stopped warm-up answers with `partial: true` and the next call resumes from what is already committed.
 - **Generation-bound cursors.** Every corpus change bumps a generation; cursors carry the generation they were created under and fail stale rather than returning a shifted page.
 - **Literal phrases as data.** Caller query text is quoted into one FTS5 phrase so query syntax stays inert, and reserved highlight markers are stripped from documents before indexing.
 
@@ -101,7 +102,13 @@ The design history lives in the [SQLite FTS5 session search note](../../../.agen
 
 ### Index lifecycle
 
-Persisted FTS rows live in a dedicated derived database and survive restarts; live sessions use connection-local TEMP tables that shadow the durable base for the same session and reveal it again when the live owner detaches. Both tables retain the exact inherited cut in numeric `seed_length`; reconstructed headers expose only `isSeeded`, while the cut participates in live fingerprints and persisted source revisions. Each search runs one serialized observation: list persistence snapshots, compare per-session revisions with the indexed rows, read only new or changed logs through a read handle (balancing an interrupted final turn in memory, never writing back), extract semantic documents, and commit the reconciliation in one transaction before running the query. Repeated queries and unchanged reopens read nothing; switching stores or observing new, changed, deleted, or externally repaired sources reconciles on the next stable observation. Source or transaction failure commits nothing and the next search retries.
+Persisted FTS rows live in a dedicated derived database and survive restarts; live sessions use connection-local TEMP tables that shadow the durable base for the same session and reveal it again when the live owner detaches. Both tables retain the exact inherited cut in numeric `seed_length`; reconstructed headers expose only `isSeeded`, while the cut participates in live fingerprints and persisted source revisions.
+
+Each search runs a serialized warm-up and then one observation. The warm-up compiles the request's logical-session filters into one predicate, lists persistence snapshots, and reads only the sources that predicate accepts and whose revision is not already indexed — a source outside the request's own predicate provably cannot contribute a hit, so skipping it cannot change the answer, and a later request that widens the filters warms those sources then. Each read goes through a read handle that balances an interrupted final turn in memory and never writes back, extracts semantic documents, and is committed in its own transaction together with a generation bump. Committing per source is what makes a stop resumable: the next identical call finds those revisions indexed and continues from the first unread source instead of re-reading the corpus.
+
+The observation then lists persistence snapshots before and after, compares per-session revisions with the indexed rows, retries once when the population or the binding moved underneath it, and commits deletions plus live-overlay changes in one transaction before the query runs. Repeated queries and unchanged reopens read nothing; switching stores or observing new, changed, deleted, or externally repaired sources reconciles on the next stable observation.
+
+`exec.indexBudgetMs` bounds the warm-up. When it expires between sources, the service answers from the committed prefix and sets `partial: true` on the page instead of failing or blocking. The missing sources stay unwarmed, so the match set is a subset of the complete one and the reported flag is the only other thing that changes; page boundaries may differ from an unbudgeted answer, because the ranking being cut is smaller. Within-session search indexes its single target unconditionally, since stopping there would leave no generation to answer from.
 
 ### Schema ownership
 
@@ -144,6 +151,8 @@ These limits define when this package is a poor fit or needs special operational
 - **Synchronous query execution** — `DatabaseSync` blocks the JavaScript thread during MATCH execution and cannot interrupt a statement already running.
 - **Token recall, not arbitrary substrings** — the `unicode61` tokenizer does not match substrings inside a larger token; use `filterEvents()` for literal scans.
 - **Single-owner derived index** — one service in one process must own each index path; external writers and multi-process sharing are unsupported.
+- **A budgeted warm-up answers from a subset** — `indexBudgetMs` trades completeness for latency on purpose: unwarmed sources contribute no hits, and page boundaries can differ from an unbudgeted answer because the ranking being cut is smaller. A caller that must never see a partial answer either omits the budget or retries until `partial` disappears.
+- **One unmigratable legacy log fails the reconcile** — a stored session the persistence backend refuses to open (for example a v3 log whose migration rejects an unresolved tool call) propagates as `SESSION_QUERY_PERSISTENCE_FAILED` for every request whose filters accept it. There is no skip-and-report path yet.
 
 <a id="dev-note"></a>
 ### Dev Note

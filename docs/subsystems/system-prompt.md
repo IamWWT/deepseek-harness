@@ -45,7 +45,7 @@ interface ToolProviderResult {
 
 The exported `PERSONA_PREFIX_SECTION` (`deployment:persona-prefix`) and `PERSONA_SUFFIX_SECTION` (`deployment:persona-suffix`) name ordinary sections whose deployment defaults are registered by the system service. Plugins override either name through `section()`; prefix registrations may carry complete mode. Their `PromptSectionOrderName` entries are `DEPLOYMENT_PERSONA_PREFIX` and `DEPLOYMENT_PERSONA_SUFFIX`; the [package README](../../packages/core/system-prompt/README.md#configure-the-prompt) owns placement and template configuration.
 
-`PromptSection` registers text and optional replacement and retirement notices. The nearest scope wins a name; within that scope, the latest live registration wins. `AssembledSection` retains `name` and `order` with resolved text; `PromptAssembly` adds provider-owned tools and `systemUpdates()` to the waterfall’s `PromptPresentation`. Each returned `SystemUpdate` pairs one system message with its surface intent: ordinary deltas append, while a rebuild empties later system nodes and then replaces the head with one full prompt. The comparison uses the captured source state and that Session’s committed text at the time of the call. Cordis disposal removes one registration; assembly selects retirement only for a committed name with no remaining visible registration. Committing retirement removes that name from the latest projection. After compaction, the next model attempt commits a full reset from the captured sources as the baseline for later comparisons. The [package README](../../packages/core/system-prompt/README.md) owns timing, canonical content-block metadata, and reconstruction semantics.
+`PromptSection` registers text and optional replacement and retirement notices. The nearest scope wins a name; within that scope, the latest live registration wins. `AssembledSection` retains `name` and `order` with resolved text; `PromptAssembly` adds provider-owned tools and `systemUpdates()` to the waterfall’s `PromptPresentation`. Each returned `SystemUpdate` pairs one system message with its surface intent: ordinary deltas append, while a rebuild empties later system nodes and then replaces the head with one full prompt. The comparison uses the captured source state and that Session’s committed text at the time of the call. Cordis disposal removes one registration; assembly selects retirement only for a committed name with no remaining visible registration, and the notice comes from the last definition the Session observed — the last disposed one when every owner left, otherwise the newest captured one, which also covers an owner that stays live outside that Session's visible scope chain. A Session in this process may have observed no definition at all, as a restored one starts with an empty capture map: assembly then retires a committed name that no visible registration provides, using the omission notice because no registrant text is available. Committing retirement removes that name from the latest projection. After compaction, the next model attempt commits a full reset from the captured sources as the baseline for later comparisons. The [package README](../../packages/core/system-prompt/README.md) owns timing, canonical content-block metadata, and reconstruction semantics.
 
 ```ts type-equiv
 /** One contributed section of the system prompt (registry input). */
@@ -79,8 +79,10 @@ interface PromptSection {
   readonly replacement?: string
   /**
    * Literal notice, nonempty after trimming, sent when no visible registration remains
-   * to Sessions that previously admitted this name. The last disposed definition captured
-   * by the Session supplies the notice; omission uses a notice naming the section.
+   * to Sessions that previously admitted this name. The notice comes from the last definition
+   * the Session observed: the last disposed one when every owner left, otherwise the newest
+   * captured one, which also covers an owner that stays live outside that Session's visible
+   * scope chain. Omission uses a notice naming the section.
    * A remaining or newly registered definition is compared as ordinary source text.
    */
   readonly retirement?: string

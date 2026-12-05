@@ -85,7 +85,7 @@ export function registerInstructions(ctx: Context, initialText: string) {
 
 如果指令在插件卸载前就不再适用，调用返回的 `dispose()`；否则交给 Cordis 清理。为每个节提供显式的 `retirement` 通知，让模型知道哪些指令不再适用。API 允许省略，但鼓励提供含义明确的通知。通知是字面文本，去除首尾空白后必须非空；清理不会再次调用已清理的文本提供者。
 
-释放只移除对应注册。如果另一个可见注册具有同名，下一次组装会使用其文本和替换通知，而不是撤回来源。只有可见作用域链中的所有注册都被释放后才会撤回，且仅发送给观察过注册并此前提交过该名称的 Session。通知来自最后一个被释放且曾被观察到的注册。在准入前注册并立即清理，不会向从未接收该节的 Session 发送撤回消息。在下次准入前清理并重新注册同名节，若渲染文本未变，则不发送消息；若文本不同，则发送一次替换更新。
+释放只移除对应注册。如果另一个可见注册具有同名，下一次组装会使用其文本和替换通知，而不是撤回来源。只有当可见作用域链中不再有任何注册、且该名称此前已提交时才会撤回，并且只发送给观察过该名称的 Session。通知取该 Session 观察过的最后一个定义：所有 owner 都离开时取最后一个被释放的定义，否则取最新捕获的定义，这也覆盖 owner 仍存活但在该可见链之外的情况。从日志恢复的 Session 在本进程中从未观察过任何定义，因此仅凭已提交投影就撤回该名称，文案来自省略式通知。在准入前注册并立即清理，不会向从未接收该节的 Session 发送撤回消息。在下次准入前清理并重新注册同名节，若渲染文本未变，则不发送消息；若文本不同，则发送一次替换更新。
 
 若多项注册共享同一生命周期，在 Cordis 生成器副作用中 yield 各自的清理函数。`PtcToolRegistry.mountRoot()` 中的 [PTC 根注册表的注册](../../packages/core/tool-registry-ptc/src/index.ts)使用了这一模式。如果后续注册抛出异常，Cordis 会清理之前的注册；这些注册仍遵循普通撤回规则。
 
@@ -115,7 +115,7 @@ export function registerInstructions(ctx: Context, initialText: string) {
 pnpm exec vitest run packages/core/system-prompt/tests
 ```
 
-检查转录时读取所有仍保留的系统消息；后续消息包含更新，而非完整提示。压缩可能将它们合并。运行时定义和未提交的释放状态仅存在于进程中。仅凭重放或继承文本，无法恢复当前 Session 从未观察过的来源的撤回；见[已知限制](../../packages/core/system-prompt/README.zh.md#known-limitations-and-deferred-work)。
+检查转录时读取所有仍保留的系统消息；后续消息包含更新，而非完整提示。压缩可能将它们合并。运行时定义和未提交的释放状态仅存在于进程中。对已提交投影仍标记为活跃、却没有可见注册提供的名称，重放或继承文本足以让恢复后的 Session 收到省略式撤回通知，但无法恢复注册方自己的 `retirement` 文案，因为该定义在本进程中从未被观察；见[已知限制](../../packages/core/system-prompt/README.zh.md#known-limitations-and-deferred-work)。
 
 <a id="further-exploration"></a>
 

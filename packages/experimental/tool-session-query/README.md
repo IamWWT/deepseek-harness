@@ -40,6 +40,34 @@ Choose it when a deployment wants model-driven retrieval of prior work — for e
 
 The generated [configuration catalog](../../../docs/config-catalog.md#deepseek-aidsh-tool-session-query) is the exhaustive source for every accepted field and its JSDoc.
 
+### Cold-index latency budget
+
+Both full-text tools pass a warm-up budget to the query service: `min(1500 ms, searchTimeoutMs / 2)`, owned by the internal `src/budget.ts`. The declared `searchTimeoutMs` is the outer cooperative guard; the budget is what actually keeps a cold index from turning into a timeout.
+
+A budgeted answer is a correct subset of the unbudgeted hit set and never a silently short one. When the provider cannot warm everything the request could match inside the budget, it answers from what it already committed and sets `partial` on the page; the rendered text says the index is still warming and that a match may be missing, including for a page with no hits at all, which is otherwise rendered as "No prior session matches found." Every answer ends with a trailer that states both facts even when the answer is complete — `partial: false | titles_read: 30 (truncated: true)` — because an absent marker cannot be told apart from a complete one. `partial: true` means searching again is worthwhile; repeating the identical search resumes from the committed progress instead of restarting.
+
+Why 1.5 seconds rather than something closer to the 30 s deadline: an index budget above the caller's latency bar cannot bound anything, while a budget below what a workspace needs buys latency by splitting one complete answer into several calls that each miss more hits. Completeness wins: at 1.5 s of warm-up plus the call's own observation, paging, and bounded hit-title reads (about 0.78 s at the 30-title limit), steady-state calls measured p50 1.0–1.3 s and p95 1.2–1.7 s per query on the reference corpus (n=60 samples per query). That is the typical range, not a hard bound, and its trailer says whether the answer is complete.
+
+The warm-up budget bounds only warm-up, so a whole call is inspected separately by `SEARCH_ANSWER_DEADLINE_MS` (= 8 s): the deadline is a **checkpoint**, tested after warm-up and before every further page, and what it bounds is the **paging loop**, not one provider round trip. The finish time is therefore 8 s plus the remaining time of the page already in flight — with an injected 2 s per page it measured 9.8 s. The residual exposure is one in-flight page: measured p95 428 ms and max 536 ms per page on the reference corpus (60 page calls from complete answers; 2.2 GB of stored logs, loadavg ~11 on 32 CPUs, cold first page ~1.9 s), so no configuration reached 30 s in measurement, though the code does not promise an arbitrary single page's duration. Paging stops at the checkpoint, the answer is rendered from what was already collected, and the trailer reports `partial: true` so the caller knows another search will find more. The warm-up budget is clamped into whatever is left of this checkpoint, so the two can never starve or overrun each other.
+
+Within-session search (`session_event_search`) indexes its one target unconditionally and is never budgeted, because stopping early there would leave no generation to answer from. It therefore also carries no warm-up marker: it can never be partial, so there is no "should I search again" decision to report.
+
+### Bounded hit titles
+
+`session_search` renders one title per hit, and a title is a full log read: folding it needs the session's events. That cost grows with the hit count, and with the shipped `maxSearchResults` of 100 a broad query spent more than half its wall clock reading titles alone.
+
+The answer therefore reads titles for the first `SEARCH_TITLE_READ_LIMIT` (= 30) hits in render order — ranking puts the strongest hits first, so the titles a caller most likely needs are the ones read — and renders `（未取标题，见 <sessionId>）` for every later hit, naming the session so the model can read that one title itself when it matters. Thirty reads cost roughly 0.78 s at the measured ~26 ms per hit, which fits beside the index budget inside an interactive latency bar.
+
+The trailer states what happened: `partial: false | titles_read: 30 (truncated: true)`, or `… titles_read: 5 (truncated: false)` when the answer read every hit title. `truncated` is derived from the hit count, never asserted, so it cannot be true for an answer that truncated nothing.
+
+`session_trace` shares the same limit for the same reason at a different scale: it reads one title per visible lineage node — the target, then its ancestor chain outward, then its authorized descendants in visit order — and a deep tree would otherwise read one log per node. The first `SEARCH_TITLE_READ_LIMIT` visible nodes get real titles, every later node renders the same `（未取标题，见 <sessionId>）` placeholder, and the answer ends with `titlesTruncated: true | titles_read: 30` (or `titlesTruncated: false` when the visible tree fits). `session_event_search` and `session_event_read` read exactly one title each and need no bound.
+
+### Unreadable sources
+
+One stored log that cannot be read is a defect of that source, not of the search: failing the whole request would hide every readable match behind one damaged log. Such a source is skipped, counted, and reported — a session-search answer then carries one extra sentence, `1 source could not be read and was skipped; results are otherwise complete.`, and the `skippedUnreadable` count on the page. The note is a separate sentence on purpose: the fixed trailer shape stays byte-identical for its parsers, and the count means something different from either of the trailer's two fields. When the warm-up is also partial, "results are otherwise complete" is dropped, because a partial answer has a second reason to be short. Skipping is not deleting: a source that was indexed before and became unreadable still contributes the hits of that earlier revision, so its latest content is not guaranteed to appear in the answer. A query whose scope holds only readable sources carries no `skippedUnreadable` at all, so the field never becomes a constant.
+
+The boundary is one source, not the target: a within-session search whose own target cannot be read still fails explicitly rather than answering "no matches" about a log it never read.
+
 ### What the model can do
 
 | Tool | What the model gets |
@@ -150,7 +178,7 @@ Prefix-stable while tool visibility and definitions are unchanged.
 
 #### What the model sees
 
-Each successful call emits one plain-text block. Search results include titles and best-match excerpts; traces include all authorized relationships; event reads include unabridged target JSON. The generic spill policy may replace oversized inline text with its preview, opaque locator, and retrieval hint.
+Each successful call emits one plain-text block. Search results include titles and best-match excerpts; traces include all authorized relationships; event reads include unabridged target JSON. The generic spill policy may replace oversized inline text with its preview, opaque locator, and retrieval hint. Appending to this output is a breaking change for every consumer that matches on the whole text: before adding a trailer, prefix, or section to a rendered result, grep for consumers that compare the complete text or anchor a snippet at the block end. The one known case is the client details model (`packages/client/ui-tool/src/client/tool/models/inspection-details-model.ts`), which lost its zero-match card when the answer trailer was introduced because it tested `text === 'No prior session matches found.'`; extend such parsers in the same change, and prefer matching a fixed sentence as a substring of the body with the trailer stripped.
 
 #### Token effect
 
@@ -170,6 +198,7 @@ These limits define when this package is a poor fit or needs special operational
 - **Search caps without continuation** — search returns at most the deployment cap and asks the model to narrow its query when more matches exist; there is no continuation token.
 - **Conservative workspace identity** — workspace identity is exact-string `cwd` equality, so symlink-equivalent paths do not share authority.
 - **Inline payloads without the spill policy** — custom compositions without the generic spill policy accept complete trace and event payloads inline.
+- **First cold search of a large workspace is partial** — a cold derived index over a big workspace cannot warm inside the latency budget in one call. The first answer says `partial: true` in its trailer and converges over repeated calls; only a persisted index path removes the warm-up entirely, and this package does not choose one for the deployment.
 
 <a id="dev-note"></a>
 ### Dev Note

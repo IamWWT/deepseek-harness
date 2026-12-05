@@ -132,6 +132,16 @@ interface SubagentStartRequest {
    * start otherwise.
    */
   readonly maxDepth?: number
+  /**
+   * Optional cap on the child's own live direct children — how many delegations
+   * it may have active at once, released as each one settles. The host manager
+   * enforces it and `undefined` means unlimited, so this is not a provider
+   * capability: a provider that sees it ignores it. It gates new delegations
+   * only: a cold resume rebuilds an existing child without passing the gate, so
+   * this is not a hard cap on live children (see the fan-out note in
+   * `docs/subsystems/subagent.md`).
+   */
+  readonly maxChildren?: number
 }
 ```
 
@@ -208,9 +218,21 @@ interface SubagentMemberNames {
 
 ## 消息、中断与模型选择
 
-`sendMessage` 要求确切在线发送方和同一根树中的目标 Session id。根和可继续成员可跨分支发消息；接纳时重新校验发送方和根。运行中目标接收 Steer；只冷恢复不在线的目标，其创建祖先可以保持离线。外部执行拒绝后续输入。本地和外部执行仅向仍在线的直接创建者报告最终文本、结构化输出、诊断和状态；caller 投递抑制这些通知。`drainDescendants` 等待整棵树释放；activation 回执的 `dispose()` 仅释放那一次执行。
+`sendMessage` 要求确切在线发送方和同一根树中的目标 Session id。根和可继续成员可跨分支发消息；接纳时重新校验发送方和根。运行中目标接收 Steer；只冷恢复不在线的目标，其创建祖先可以保持离线。外部执行拒绝后续输入。本地和外部执行向仍在线的直接创建者报告最终文本、结构化输出、诊断和状态；创建者已不在线时，报告就近的在世祖先；caller 投递抑制这些通知。`drainDescendants` 等待整棵树释放；activation 回执的 `dispose()` 仅释放那一次执行。
+
+直接创建者结算之后才到达的结果会改投给就近的在世祖先 `ρ(a)`；若连祖先也不在世，接缝发布 `subagent/late-settlement-orphaned`，而不是静默丢弃。创建者绝不会被迟到结果唤醒：结算它时已经执行了句柄释放并从驻留中移除，因此没有可唤醒的请求，也没有可读取的系统提示段落。结论是在子级仍有未完成后代时形成的，其回执带 `provisional: true`；`progressOf` 报告的未完成数量只是观测值——结算不等待静默。
+
+`maxChildren` 是新委派的准入闸门，不是存活子级的硬上限。冷恢复（`restoreTarget`）重建既有子级时不经过该闸门，这是有意选择——恢复不是新派发——代价可见：`maxChildren: 2` 时，驻留子级 A 与 B 占满闸门，A 结算后释放，第三个委派 C 又填到 2/2，随后 `send_message` 冷恢复 A，于是存活子级变成三个，而上限写着两个。
 
 `selectModel` 使用目标子级的 Session id，以及用户或确切在线祖先权限。选择与图片准入共用子级锁。目标不在线时，在其在线树根下以维护方式恢复：不占容量，不发布生命周期事件，不运行任务，也不产生完成通知。远程 `selectModelByUser` 操作检查目标 Session 授权，并保持用户默认值不变。[模型选择规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)定义创建、步骤时序与兼容行为。
+
+### 已知边界
+
+`provisional: true` 只记录结论是在子级仍有未完成后代时形成的，不区分这些后代最终成功还是失败。因此有三条路径会让临时结论没有后续，且每条都能在代码中看到：
+
+- `delivery: 'caller'` 的后代根本不发送结算通知（`manager.ts` 的 `notifySettlement` 在 `activation.delivery === 'caller'` 时直接返回）。
+- 启动回滚（`rollbackUnpublished`）释放 activation 且不通知任何人，因为从未有过被接受的工作。
+- 以 `keepInbox: true` 中断的子级停留在 `settlementState === 'wait'`（保留待处理输入），因此在该输入被消费前既不结算也不上报。
 
 ```ts type-equiv
 /** Durable attribution for one model-authored message between Agents. */
@@ -319,6 +341,19 @@ interface SubagentResult {
   readonly diagnostic?: string
   /** Why the run ended. A non-`completed` reason means `output` may be partial. */
   readonly stopReason: SubagentStopReason
+  /**
+   * `true` when this conclusion was formed while it still had unfinished
+   * descendants, so a later result can supersede it. Late results are re-routed
+   * to the nearest live ancestor `ρ(a)` of the settling child rather than to the
+   * child's direct creator: settling that creator already disposed its handle and
+   * removed it from residency, so there is nothing left to wake. The flag stays
+   * on this receipt either way, including when `ρ(a)` does not exist and the
+   * result is published as a {@link SubagentOrphanedSettlement}. It does not
+   * distinguish a descendant's success from failure, and the paths that leave a
+   * provisional conclusion with no sequel are listed under "Known boundaries" in
+   * `docs/subsystems/subagent.md`.
+   */
+  readonly provisional?: true
 }
 ```
 

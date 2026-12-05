@@ -718,6 +718,21 @@ function verifyTeamTreeMessage(logs: readonly SessionLog[]): void {
     sender: logs[2]!.header.id,
     text: expect.stringContaining('The nested reviewer can see and contact the Lead.'),
   }])
+  // The resumed leaf settles after both ancestors finished: its direct creator
+  // (the depth-one branch) is gone, so the late result is relayed exactly once
+  // to the nearest live ancestor, the root, and nowhere else.
+  const settledTexts = (log: SessionLog) => parseSessionLog(log.content)
+    .flatMap(event => event.type === 'user/message'
+      && event.data.source.kind === 'subagent-settled'
+      && event.data.source.senderSessionId === logs[2]!.header.id
+      ? event.data.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+      : [])
+  expect(settledTexts(logs[1]!)).toEqual([])
+  const relayed = settledTexts(logs[0]!)
+  expect(relayed).toHaveLength(1)
+  expect(relayed[0]).toContain('provisional conclusion')
+  expect(relayed[0]).toContain('no longer running')
+  expect(relayed[0]).toContain('LEAF_RESUMED')
 }
 
 /** Task commits leave inbox waits pending until timeout without inserting input. */
@@ -1644,11 +1659,22 @@ describe('headless recorded-session snapshots', () => {
               expect(actualLogs).toHaveLength(3)
               const leaf = actualLogs[2]!
               expect(leaf.content).toContain('DEPTH_REJECTED')
-              for (const ancestor of actualLogs.slice(0, 2)) {
-                const notices = parseSessionLog(ancestor.content).filter(event => event.type === 'user/message'
-                  && event.data.source.kind === 'subagent-settled' && event.data.source.senderSessionId === leaf.header.id)
-                expect(notices).toEqual([])
-              }
+              // Late-settlement contract: a settled child's result reaches its
+              // direct creator only while that creator is alive, and otherwise
+              // the nearest live ancestor. The depth-one creator settles first,
+              // so it receives nothing; the root receives exactly one increment.
+              const settledTexts = (log: SessionLog) => parseSessionLog(log.content)
+                .flatMap(event => event.type === 'user/message'
+                  && event.data.source.kind === 'subagent-settled'
+                  && event.data.source.senderSessionId === leaf.header.id
+                  ? event.data.content.flatMap(block => block.type === 'text' ? [block.text] : [])
+                  : [])
+              expect(settledTexts(actualLogs[1]!)).toEqual([])
+              const relayed = settledTexts(actualLogs[0]!)
+              expect(relayed).toHaveLength(1)
+              expect(relayed[0]).toContain('provisional conclusion')
+              expect(relayed[0]).toContain('no longer running')
+              expect(relayed[0]).toContain('DEPTH_REJECTED')
             }
             if (scenario.name === 'team-tree-messages') verifyTeamTreeMessage(actualLogs)
             if (scenario.name === 'team-task-inbox') verifyTeamTaskInbox(actualLogs)

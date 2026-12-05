@@ -51,6 +51,12 @@ Body-free records expose only `SessionHeader.isSeeded`. Reads that return event 
 
 The text clause is a literal, case-insensitive, whitespace-flexible scan of extracted semantic text — not a full-text query. Use it for arbitrary substring recall; use the mounted backend's search methods when you need ranked full-text results.
 
+`compileSessionResultFilter(filters)` compiles those same session clauses into one reusable predicate over a record. A backend uses it to decide which sources an on-demand read still has to index, so that decision cannot drift from the filtering the query itself applies; pass `{ live: false, persisted: true }` for a source whose availability is what an on-demand read would produce.
+
+### Search pages and warm-up
+
+A search page carries `items` and an optional `nextCursor`. A backend that must read source logs before it can answer may also set `partial`, which means it stopped warming at `exec.indexBudgetMs` instead of covering every source the request could match: the match set it ranks is a subset of the complete one, because unwarmed sources contribute no hits and nothing else changes. Page boundaries may differ from an unbudgeted answer, since the ranking being cut is smaller — compare hit sets, never page slices, across a partial and a complete answer. The unwarmed sources stay unwarmed, and repeating the identical request continues from the committed progress. Callers that cannot accept a subset either omit `indexBudgetMs` or retry until `partial` is absent.
+
 ### Configuration
 
 The inherited knobs are set through the mounted backend's config:

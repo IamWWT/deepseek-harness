@@ -36,14 +36,14 @@
   en: 1b4ba96f994a361d
   zh: 50148b7af190aa0c
 /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/design-philosophy:
-  en: 97d8f71fda5ed9b6
-  zh: fe1d0bd886dc2437
+  en: 00b680ae7921c194
+  zh: 7316fadfcda1e185
 /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/source-map:
   en: b3815ff8f97ba2c2
   zh: 2955152a8f33b40a
 /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/index-lifecycle:
-  en: 3a99cf9f8f64ec0e
-  zh: 40585b4764282881
+  en: d3422b8cbed1ab5a
+  zh: 9036c278c52862d0
 /deepseek-ai-dsh-session-query-sqlite/understand-the-implementation/schema-ownership:
   en: cb1e6861a47a618c
   zh: 18863cdd4986f4b7
@@ -57,8 +57,8 @@
   en: ca75c51c89c2c9b0
   zh: f57cc48a1b5cbfa9
 /deepseek-ai-dsh-session-query-sqlite/known-limitations-and-deferred-work:
-  en: 9be1b4a66f06c413
-  zh: 39b29034f3cc08b1
+  en: 11000be47738a136
+  zh: 7908971d9d76566e
 /deepseek-ai-dsh-session-query-sqlite/known-limitations-and-deferred-work/dev-note:
   en: d2f0d68fe29fb750
   zh: 323d21ee73a9e3f6

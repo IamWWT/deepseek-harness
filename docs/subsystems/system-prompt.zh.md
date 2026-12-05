@@ -45,7 +45,7 @@ interface ToolProviderResult {
 
 导出的 `PERSONA_PREFIX_SECTION`（`deployment:persona-prefix`）与 `PERSONA_SUFFIX_SECTION`（`deployment:persona-suffix`）为普通段命名，其部署默认值由系统服务注册。插件通过 `section()` 覆盖任一名称；前缀注册可携带完整模式。它们对应的 `PromptSectionOrderName` 项为 `DEPLOYMENT_PERSONA_PREFIX` 与 `DEPLOYMENT_PERSONA_SUFFIX`；[包 README](../../packages/core/system-prompt/README.zh.md#configure-the-prompt) 规定位置与模板配置。
 
-`PromptSection` 注册文本以及可选的替换和退役通知。同名来源由最近作用域覆盖；同一作用域内，最后一个活跃注册生效。`AssembledSection` 在已求值文本之外保留 `name` 与 `order`；`PromptAssembly` 在 waterfall 的 `PromptPresentation` 上添加提供方拥有的工具和 `systemUpdates()`。返回的每个 `SystemUpdate` 包含一条系统消息及其 surface 意图：普通增量为追加，重建则先清空后续系统节点，再以一份完整提示词替换头节点。比较使用捕获的来源状态与调用时该 Session 的已提交文本。Cordis 清理移除一个注册；组装只为已提交且不再有可见注册的名称选择退役。提交退役后，该名称从最新投影移除。压缩后，下一次模型尝试根据捕获的来源提交完整重置，作为后续比较的基线。[包 README](../../packages/core/system-prompt/README.zh.md) 规定时序、纯段内容块元数据与重建语义。
+`PromptSection` 注册文本以及可选的替换和退役通知。同名来源由最近作用域覆盖；同一作用域内，最后一个活跃注册生效。`AssembledSection` 在已求值文本之外保留 `name` 与 `order`；`PromptAssembly` 在 waterfall 的 `PromptPresentation` 上添加提供方拥有的工具和 `systemUpdates()`。返回的每个 `SystemUpdate` 包含一条系统消息及其 surface 意图：普通增量为追加，重建则先清空后续系统节点，再以一份完整提示词替换头节点。比较使用捕获的来源状态与调用时该 Session 的已提交文本。Cordis 清理移除一个注册；组装只为已提交且不再有可见注册的名称选择退役，通知取该 Session 观察过的最后一个定义——所有 owner 都离开时取最后一个被释放的定义，否则取最新捕获的定义，这也覆盖 owner 仍存活但位于该 Session 可见作用域链之外的情况。本进程中的 Session 也可能从未观察过任何定义，例如从日志恢复时捕获映射为空：此时组装为已提交、却没有可见注册提供的名称选择退役，并使用省略式通知，因为没有注册方提供的文案可用。提交退役后，该名称从最新投影移除。压缩后，下一次模型尝试根据捕获的来源提交完整重置，作为后续比较的基线。[包 README](../../packages/core/system-prompt/README.zh.md) 规定时序、纯段内容块元数据与重建语义。
 
 ```ts type-equiv
 /** One contributed section of the system prompt (registry input). */
@@ -79,8 +79,10 @@ interface PromptSection {
   readonly replacement?: string
   /**
    * Literal notice, nonempty after trimming, sent when no visible registration remains
-   * to Sessions that previously admitted this name. The last disposed definition captured
-   * by the Session supplies the notice; omission uses a notice naming the section.
+   * to Sessions that previously admitted this name. The notice comes from the last definition
+   * the Session observed: the last disposed one when every owner left, otherwise the newest
+   * captured one, which also covers an owner that stays live outside that Session's visible
+   * scope chain. Omission uses a notice naming the section.
    * A remaining or newly registered definition is compared as ordinary source text.
    */
   readonly retirement?: string

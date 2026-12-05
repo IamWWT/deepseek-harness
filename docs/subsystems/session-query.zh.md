@@ -194,8 +194,38 @@ interface SessionSearchPage<T> {
   items: readonly T[]
   /** Opaque continuation cursor, absent on the final page. */
   nextCursor?: SessionSearchCursor
+  /**
+   * True when the provider stopped matching-corpus warm-up at its
+   * {@link SessionSearchExecContext.indexBudgetMs} budget instead of covering
+   * every source this request could match. The match set this page draws from
+   * is then a subset of the complete one — unwarmed sources contribute no
+   * hits, and nothing else changes — so the items are a correct prefix of the
+   * full ranking. Page boundaries may differ from an unbudgeted answer,
+   * because the ranking it cuts into is smaller: compare hit sets, never page
+   * slices, across a partial and a complete answer. The missing sources stay
+   * unwarmed, so a later call of the same request continues from the committed
+   * progress. Absent when the warm-up was not budgeted or completed.
+   */
+  partial?: boolean
+  /**
+   * How many matching sources were skipped because their stored log could not
+   * be read. Absent when every matching source was readable, so its presence
+   * alone never implies a defect.
+   *
+   * Skipping is not deleting: a skipped source may still contribute hits from a
+   * revision that was indexed earlier, so its *latest* content is not
+   * guaranteed to be reflected in this answer. Everything else is unaffected,
+   * which is why the other sources are otherwise complete. A caller that must
+   * not answer from a possibly stale revision should treat a non-zero count as
+   * "narrow the request or retry once the source is repaired".
+   */
+  skippedUnreadable?: number
 }
 ```
+
+`partial` 是提供方唯一的"不完整"信号。必须先读来源日志才能作答的提供方，在它停在调用方的 `SessionSearchExecContext.indexBudgetMs` 而不是覆盖请求可能命中的全部来源时，会报告该字段。此时命中集合是完整集合的**子集**：未预热的来源不贡献命中，其余不变。分页边界可能与未加预算的答案不同，因为被切分的排序更小——跨"部分"与"完整"答案只比较命中集合，不比较分页切片。未预热的来源保持未预热，因此重复同一请求会从已提交的进度继续，而不是从头重来。
+
+`indexBudgetMs` 是面向交互式调用方的延迟护栏，不是正确性旋钮：它只约束索引预热，因此加了预算的答案其命中集合恒为未加预算答案的子集；省略它则让提供方预热所需的全部来源。它是提供方内部的检查点，不约束调用方的整体延迟；需要后者的调用方必须自行设置。会话内搜索（`searchEvents`）无条件索引它唯一的目标、从不加预算。
 
 与跨会话分组 hit 不同，会话内搜索结果即使没有命中项，也必须公开搜索时观测到的目标 header。
 

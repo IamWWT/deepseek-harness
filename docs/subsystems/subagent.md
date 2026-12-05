@@ -132,6 +132,16 @@ interface SubagentStartRequest {
    * start otherwise.
    */
   readonly maxDepth?: number
+  /**
+   * Optional cap on the child's own live direct children — how many delegations
+   * it may have active at once, released as each one settles. The host manager
+   * enforces it and `undefined` means unlimited, so this is not a provider
+   * capability: a provider that sees it ignores it. It gates new delegations
+   * only: a cold resume rebuilds an existing child without passing the gate, so
+   * this is not a hard cap on live children (see the fan-out note in
+   * `docs/subsystems/subagent.md`).
+   */
+  readonly maxChildren?: number
 }
 ```
 
@@ -208,9 +218,21 @@ interface SubagentMemberNames {
 
 ## Messages, interruption, and model selection
 
-`sendMessage` requires the exact live sender and a target Session id in the same root tree. Root and continuable members can message across branches; admission revalidates the sender and root. Running targets receive Steer; only an absent target cold-resumes, while its creation ancestors may remain offline. External executions reject follow-ups. Local and external executions report final text, structured output, diagnostics, and status to their direct creator only while it is online; caller delivery suppresses those notices. `drainDescendants` awaits whole-tree teardown; an activation receipt’s `dispose()` releases only that execution.
+`sendMessage` requires the exact live sender and a target Session id in the same root tree. Root and continuable members can message across branches; admission revalidates the sender and root. Running targets receive Steer; only an absent target cold-resumes, while its creation ancestors may remain offline. External executions reject follow-ups. Local and external executions report final text, structured output, diagnostics, and status to their direct creator while it is online, or — when that creator is already gone — to the nearest live ancestor; caller delivery suppresses those notices. `drainDescendants` awaits whole-tree teardown; an activation receipt’s `dispose()` releases only that execution.
+
+A result that arrives after its direct creator settled is re-routed to the nearest live ancestor `ρ(a)`; when no ancestor is live either, the seam publishes `subagent/late-settlement-orphaned` instead of dropping it. The creator is deliberately never woken for a late result: settling it already ran its handle disposal and removed it from residency, so there is no request to wake and no system-prompt section left to read. A receipt whose conclusion was formed above unfinished descendants carries `provisional: true`, and `progressOf` reports the outstanding count as an observation only — settlement does not wait for quiescence.
+
+`maxChildren` is an admission gate for new delegations, not a hard cap on live children. Cold-resume (`restoreTarget`) rebuilds an existing child without passing that gate, which is a deliberate choice — restoring is not a new dispatch — and it has a visible cost: with `maxChildren: 2`, resident children A and B fill the gate, A settles and releases, a third delegation C fills it to 2/2, and then `send_message` cold-resumes A, leaving three live children where the cap says two.
 
 `selectModel` uses the target child’s Session id and user or exact-live-ancestor authority. Selection and image admission share the child lock. An absent child is restored for maintenance under its live root: it takes no capacity slot, publishes no lifecycle events, runs no task, and produces no completion notice. The remote `selectModelByUser` operation checks target Session authorization and leaves user defaults unchanged. The [model-selection rules](../../packages/subagent/subagent/README.md#child-model-choices) define creation, step timing, and compatibility.
+
+### Known boundaries
+
+`provisional: true` only records that the conclusion was formed while the child still had unfinished descendants; it does not distinguish whether those descendants finally succeeded or failed. Three paths therefore leave a provisional conclusion with no sequel, and each is visible in the code:
+
+- A `delivery: 'caller'` descendant never sends a settlement notice at all (`manager.ts`, `notifySettlement` returns on `activation.delivery === 'caller'`).
+- A startup rollback (`rollbackUnpublished`) releases the activation without notifying anyone, because no accepted work ever existed.
+- A child interrupted with `keepInbox: true` stays at `settlementState === 'wait'` (pending input is preserved), so it neither settles nor reports until that input is consumed.
 
 ```ts type-equiv
 /** Durable attribution for one model-authored message between Agents. */
@@ -319,6 +341,19 @@ interface SubagentResult {
   readonly diagnostic?: string
   /** Why the run ended. A non-`completed` reason means `output` may be partial. */
   readonly stopReason: SubagentStopReason
+  /**
+   * `true` when this conclusion was formed while it still had unfinished
+   * descendants, so a later result can supersede it. Late results are re-routed
+   * to the nearest live ancestor `ρ(a)` of the settling child rather than to the
+   * child's direct creator: settling that creator already disposed its handle and
+   * removed it from residency, so there is nothing left to wake. The flag stays
+   * on this receipt either way, including when `ρ(a)` does not exist and the
+   * result is published as a {@link SubagentOrphanedSettlement}. It does not
+   * distinguish a descendant's success from failure, and the paths that leave a
+   * provisional conclusion with no sequel are listed under "Known boundaries" in
+   * `docs/subsystems/subagent.md`.
+   */
+  readonly provisional?: true
 }
 ```
 
