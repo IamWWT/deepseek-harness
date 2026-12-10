@@ -10,7 +10,13 @@ import type {
 } from '@deepseek-ai/dsh-session-persistence'
 import type { ProjectionSnapshot } from '@deepseek-ai/dsh-session-projection'
 import type {} from '@deepseek-ai/dsh-session-projection-cache'
-import { SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE, SessionQueryError } from './config.ts'
+import {
+  SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+  SESSION_QUERY_PREPARED_ARTIFACT_BYTES_PER_EVENT,
+  SESSION_QUERY_PREPARED_RESTORE_COST_RATIO,
+  SESSION_QUERY_PREPARED_SESSION_CACHE_MAX_BYTES,
+  SessionQueryError,
+} from './config.ts'
 import { readColdSessionLog, type ColdSessionLog } from './cold-read.ts'
 
 /** One exact immutable Session cut retained for the caller's read lifetime. */
@@ -69,6 +75,12 @@ interface PreparedEntry {
   readonly session: Session
   /** Immutable balanced log (stored events plus in-memory interrupted-turn closers). */
   readonly events: readonly SessionEvent[]
+  /**
+   * Estimated resident bytes this entry pins while cached: the stored artifact's
+   * byte size scaled by the measured restore ratio, or an event-count estimate
+   * when the backend reports no size. Only the byte bound uses it.
+   */
+  readonly costBytes: number
   /** Active observation leases; a pinned entry (`refs > 0`) is never evicted. */
   refs: number
 }
@@ -79,20 +91,26 @@ interface PreparedEntry {
  * Cold reads are cached per session id, keyed by the persistence instance and
  * the `stat` revision observed before the log read: an unchanged revision
  * reuses the restored Session without re-reading the log. The cache is bounded
- * (least-recently-used unpinned entries are evicted past the capacity), and
+ * twice — by entry count and by estimated resident bytes — because one restored
+ * log can cost gigabytes, so an entry bound alone does not bound memory.
+ * Least-recently-used unpinned entries are evicted past either bound, and
  * entries pinned by active leases survive eviction and replacement — a lease's
  * cut stays valid for the lease lifetime even after a newer revision lands.
  */
 export class SessionObservationReader {
   private readonly cache = new Map<SessionId, PreparedEntry>()
+  /** Summed {@link PreparedEntry.costBytes} of cached entries (evictions subtract). */
+  private cacheBytes = 0
 
   /**
    * @param ctx - context carrying Session and optional persistence/projection services.
    * @param cacheCapacity - maximum unpinned cold observations retained for reuse.
+   * @param cacheMaxBytes - maximum summed estimated resident bytes of retained cold observations.
    */
   constructor(
     private readonly ctx: Context,
     private readonly cacheCapacity: number = SESSION_QUERY_DEFAULT_PREPARED_SESSION_CACHE_SIZE,
+    private readonly cacheMaxBytes: number = SESSION_QUERY_PREPARED_SESSION_CACHE_MAX_BYTES,
   ) {}
 
   /**
@@ -153,6 +171,7 @@ export class SessionObservationReader {
           revision: snapshot.revision,
           session,
           events: Object.freeze(seed),
+          costBytes: restoredCostBytes(snapshot, loaded.persistedEventCount),
           refs: 0,
         }
         this.store(sessionId, entry)
@@ -229,23 +248,33 @@ export class SessionObservationReader {
   private store(sessionId: SessionId, entry: PreparedEntry): void {
     // Replacing a stale revision only drops the map's reference; live leases
     // keep the old entry alive through their own references.
+    const previous = this.cache.get(sessionId)
+    if (previous !== undefined) this.cacheBytes -= previous.costBytes
     this.cache.delete(sessionId)
     this.cache.set(sessionId, entry)
-    this.evictPastCapacity(entry)
+    this.cacheBytes += entry.costBytes
+    this.evictPastBounds(entry)
   }
 
   /**
-   * Evict oldest unpinned entries until the cache fits its capacity again.
+   * Evict oldest unpinned entries until the cache fits both bounds again.
    * Runs on store and whenever a lease release unpins an entry, so leases
    * that pinned every candidate cannot leave the cache over budget for good.
    * @param keep - the entry being stored, about to be leased; never evicted.
    */
-  private evictPastCapacity(keep?: PreparedEntry): void {
-    if (this.cache.size <= this.cacheCapacity) return
-    for (const [id, candidate] of this.cache) {
-      if (candidate === keep || candidate.refs > 0) continue
-      this.cache.delete(id)
-      if (this.cache.size <= this.cacheCapacity) return
+  private evictPastBounds(keep?: PreparedEntry): void {
+    while (this.cache.size > this.cacheCapacity || this.cacheBytes > this.cacheMaxBytes) {
+      let evicted = false
+      for (const [id, candidate] of this.cache) {
+        if (candidate === keep || candidate.refs > 0) continue
+        this.cache.delete(id)
+        this.cacheBytes -= candidate.costBytes
+        evicted = true
+        break
+      }
+      // Everything left is pinned or is the entry being stored: the bounds are
+      // best-effort until a lease releases, exactly like the count bound.
+      if (!evicted) return
     }
   }
 
@@ -276,7 +305,7 @@ export class SessionObservationReader {
           if (disposed) return
           disposed = true
           entry.refs -= 1
-          if (entry.refs === 0) this.evictPastCapacity()
+          if (entry.refs === 0) this.evictPastBounds()
         },
       }
     }
@@ -371,6 +400,26 @@ function notFound(sessionId: SessionId, cause?: unknown): SessionQueryError {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : 'unknown error'
+}
+
+/**
+ * Price one restored log for the byte bound.
+ *
+ * The backend's artifact size is the only cheap, truthful signal available at
+ * restore time; it is scaled by the measured restore ratio because live objects
+ * cost about fifteen times the compressed artifact. Backends that report no
+ * size fall back to a per-event estimate, which errs high for small logs and
+ * keeps the bound conservative rather than silently unbounded.
+ * @param snapshot - stated persistence snapshot for the session.
+ * @param persistedEventCount - stored event count reported by the cold read.
+ * @returns estimated resident bytes this entry pins while cached.
+ */
+function restoredCostBytes(snapshot: SessionPersistenceSnapshot, persistedEventCount: SessionLogOffsetType): number {
+  const reported = snapshot.sizeBytes
+  const artifactBytes = typeof reported === 'number' && Number.isSafeInteger(reported) && reported > 0
+    ? reported
+    : Number(persistedEventCount) * SESSION_QUERY_PREPARED_ARTIFACT_BYTES_PER_EVENT + 1024
+  return artifactBytes * SESSION_QUERY_PREPARED_RESTORE_COST_RATIO
 }
 
 function hasErrorName(error: unknown, name: string): error is Error {

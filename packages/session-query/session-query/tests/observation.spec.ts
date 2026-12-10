@@ -20,6 +20,7 @@ import type {
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { describe, expect, it, vi } from 'vitest'
 import { SessionObservationReader } from '../src/observation.ts'
+import { SESSION_QUERY_PREPARED_RESTORE_COST_RATIO } from '../src/config.ts'
 
 function header(id: string): SessionHeader {
   return { version: SESSION_FORMAT_VERSION, id: brandString<SessionId>(id), createdAt: 1, isSeeded: false, cwd: '/workspace' }
@@ -49,6 +50,8 @@ interface StoredEntry {
   header: SessionHeader
   events: SessionEvent[]
   revision: string
+  /** Artifact byte size the backend reports, when the case prices the byte bound. */
+  sizeBytes?: number
 }
 
 interface StubCounters {
@@ -93,6 +96,7 @@ function stubPersistence(
     return Promise.resolve({
       header: structuredClone(entry.header),
       revision: brandString<SessionPersistenceRevision>(entry.revision),
+      ...(entry.sizeBytes === undefined ? {} : { sizeBytes: entry.sizeBytes }),
     })
   }
   const open = (id: SessionIdType, access: SessionAccess): Promise<SessionHandle> => {
@@ -460,6 +464,59 @@ describe('SessionObservationReader cold path', () => {
     expect(counters.read).toBe(3)
     await readOnce(b.id)
     expect(counters.read).toBe(4)
+    await ctx.fiber.dispose()
+  })
+
+  it('evicts by estimated resident bytes, not only by entry count', async () => {
+    const ctx = await readerContext()
+    const a = header('bytes-a')
+    const b = header('bytes-b')
+    // 1 MiB artifacts price at 1 MiB × restore ratio, far below the reader budget;
+    // three of them together must still be trimmed, otherwise an entry-count
+    // bound would happily retain gigabytes of restored logs.
+    const sizeBytes = 1024 * 1024
+    const store = new Map([
+      [a.id, { header: a, events: [messageEvent(0, 'a')], revision: 'ra', sizeBytes }],
+      [b.id, { header: b, events: [messageEvent(0, 'b')], revision: 'rb', sizeBytes }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    // Budget = one entry's price, while the count bound stays generous (5).
+    const oneEntry = sizeBytes * SESSION_QUERY_PREPARED_RESTORE_COST_RATIO
+    const reader = new SessionObservationReader(ctx, 5, oneEntry)
+    const readOnce = async (id: SessionIdType): Promise<void> => {
+      using observed = await reader.read(id, { projectionMode: 'none' })
+      void observed
+    }
+
+    await readOnce(a.id)
+    await readOnce(b.id) // count bound is satisfied, byte bound is not → evicts A
+    expect(counters.read).toBe(2)
+    await readOnce(b.id)
+    expect(counters.read).toBe(2)
+    await readOnce(a.id) // A was evicted by bytes, so it is read again
+    expect(counters.read).toBe(3)
+    await ctx.fiber.dispose()
+  })
+
+  it('never caches a single session priced above the whole byte budget', async () => {
+    const ctx = await readerContext()
+    const huge = header('bytes-huge')
+    const store = new Map([
+      [huge.id, { header: huge, events: [messageEvent(0, 'huge')], revision: 'rh', sizeBytes: 8 * 1024 * 1024 }],
+    ])
+    const counters = { stat: 0, open: 0, read: 0 }
+    ctx.provide('sessionPersistence', stubPersistence(store, counters))
+    // One read of an 8 MiB artifact already exceeds a 1 MiB resident budget.
+    const reader = new SessionObservationReader(ctx, 5, 1024 * 1024)
+    const readOnce = async (): Promise<void> => {
+      using observed = await reader.read(huge.id, { projectionMode: 'none' })
+      void observed
+    }
+
+    await readOnce()
+    await readOnce()
+    expect(counters.read).toBe(2)
     await ctx.fiber.dispose()
   })
 
