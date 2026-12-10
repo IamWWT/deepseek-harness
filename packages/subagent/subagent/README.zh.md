@@ -58,6 +58,13 @@ kind: "package-reference"
 
 容量耗尽时，新建或冷恢复以 `ACTIVATION_LIMIT_REACHED` 拒绝（浏览器消息返回 `subagent/delivery-unavailable`）：等待子代理完成，或继续使用现有代理。接纳不会排队，避免等待后代的父代理又等待自己占用的名额。名额仅存在于当前进程，不限制累计 Session 历史或 token 用量。
 
+<a id="cumulative-admission-limit"></a>
+### 累计准入上限
+
+在 Host 插件上设置 `maxTotalDescendants`，限制单个父级在本进程生命周期内可创建的子代理总数。默认不设置即不限制；配置值为正安全整数。每次被接纳的新建占用一个累计名额，包含之后结算或失败的子级，且不会归还：等待子级完成不恢复累计余量。计数按直接创建者统计，与 `maxChildren` 观察同一条边，因此每个父级持有自己的终身预算。
+
+冷恢复同样是一次准入。它不占用新名额（该子级的创建已占），但累计耗尽的创建者会拒绝它。计数器仅存在于当前进程，重启后每个父级从零开始。调高上限立即可以接纳更多子级；调低后在使用量降到上限以下前拒绝新的接纳。达到上限时，新建与冷恢复以 `TOTAL_LIMIT` 拒绝（抛 `SubagentTotalLimitError`），浏览器消息返回 `subagent/delivery-unavailable`。
+
 ### 本地与外部子级
 
 `startActivation({ provider, label, name?, prompt, parent, signal, delivery })` 返回 `{ childId, name, messageId?, result, dispose }`。提供 `childId` 会选择本地后端，并保证返回 `messageId`。本地子级接受后续消息并支持冷恢复；外部子级只暴露一次执行，拒绝继续输入。`agentOptions` 覆盖后端支持的子级模型设置。`delivery: 'parent'` 提供面向模型的完成通知；`delivery: 'caller'` 让工作流等待结果，不发送父级通知，也不附加初始返回指导。本地父级投递需要持久化，调用方投递可以使用临时本地会话；冷恢复需要持久化与 Session 查询服务。
@@ -268,6 +275,7 @@ You are a delegated subagent: your permission scope was fixed when you were star
 - **取消收敛期间存在唤醒缺口**——中断信号发出后、Agent 进入 idle 前被接受的后续消息会保持排队，直到另一条唤醒发送到达。
 - **停放的输入会保留 Activation**——排队输入（包括 pre-step 失败或停止后放回的输入）会让空闲子级及其在线祖先继续驻留，直到唤醒投递领取输入、队列变更移除输入，或管理器拆除时丢弃输入。宿主完成检查等待活动工作、待创建子级与资源清理。只有空闲停放队列的子树可以在宿主完成后继续驻留。
 - **驻留仅限进程内**——Activation inbox 与所有权图不会在两个 harness 进程之间协调；对单个持久化存储的并发访问需要持久化邮箱与跨进程租约协议。
+- **累计准入在重启后归零**——`maxTotalDescendants` 只统计本进程接纳的子级，且不记录子级身份：重启或第二个 harness 进程会让每个父级从零开始；父级达到上限后，连恢复它已计数的冷子级也会被拒绝。
 - **不回放已接受但未记录的消息**——崩溃可能丢失从未写入子会话日志、已被接受的提示词；丢失的消息不会自动回放。
 - **生命周期事件只供观察**——影响运行的 `subagent/end` 延续或决策接口仍需等待具体消费方。
 

@@ -58,6 +58,13 @@ Consumers read the current limit through `ctx.subagents.maxActiveSubagents`; adm
 
 At capacity, creation or cold resume rejects with `ACTIVATION_LIMIT_REACHED` (browser prompts receive `subagent/delivery-unavailable`): wait for a child to finish or continue using the existing agents. Admission does not queue, because a parent waiting for descendants must not wait for its own occupied slot. Slots are process-local and do not constrain cumulative Session history or token usage.
 
+<a id="cumulative-admission-limit"></a>
+### Cumulative admission limit
+
+Set `maxTotalDescendants` on the host plugin to cap how many children one parent may create over the life of this process. It is absent by default, which leaves creation unlimited; a configured value is a positive safe integer. Every admitted creation spends one place, including children that later settle or fail, and nothing returns it: waiting for a child frees no cumulative room. The count is per direct creator, the same edge `maxChildren` observes, so each parent holds its own lifetime budget.
+
+A cold resume is an admission too. It spends no place — that child's creation already did — but an exhausted creator refuses it. The counter is process-local, so a restart starts every parent at zero. Raising the cap admits more children immediately; lowering it refuses further admissions until the used total is below the limit. At the cap, creation and cold resume reject with `TOTAL_LIMIT`, thrown as `SubagentTotalLimitError`; a browser prompt receives `subagent/delivery-unavailable`.
+
 ### Local and external children
 
 `startActivation({ provider, label, name?, prompt, parent, signal, delivery })` returns `{ childId, name, messageId?, result, dispose }`. Supplying `childId` selects a local backend and guarantees `messageId`. Local children accept later messages and can cold-resume; external children expose one execution and reject continuation. `agentOptions` overrides supported child model settings. `delivery: 'parent'` supplies the model-facing completion notice; `delivery: 'caller'` lets workflows await the result without a parent notice or initial return guidance. Local parent delivery requires persistence; caller delivery can use an ephemeral local session. Cold resume requires persistence and Session query.
@@ -268,6 +275,7 @@ These limits define when the seam is a poor fit or needs special operational car
 - **Wake gap during cancellation convergence** — a follow-up accepted after an interrupt signal but before the Agent becomes idle stays queued until another waking send.
 - **Parked input retains an Activation** — queued input, including input returned after a failed or stopped pre-step, keeps an idle child and its live ancestors resident until a waking delivery claims it, a queue mutation removes it, or manager teardown discards it. Host completion joins active work, pending child creation, and resource cleanup. A subtree containing only idle parked inboxes can remain resident after host completion.
 - **Process-local residency** — the Activation inbox and ownership graph do not coordinate two harness processes; concurrent access to one persistence store needs a durable mailbox and cross-process lease protocol.
+- **Cumulative admission resets on restart** — `maxTotalDescendants` counts the children this process admitted and stores no per-child identity: a restart or a second harness process starts every parent at zero, and a creator that reached its cap refuses a cold resume even of a child it already counted.
 - **No replay of accepted-but-unlogged messages** — a crash can lose an accepted prompt that never reached the child's session log; the lost message is not replayed automatically.
 - **Lifecycle events are observe-only** — a run-affecting `subagent/end` continuation or decision API waits for a concrete consumer.
 

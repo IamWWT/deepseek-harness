@@ -224,6 +224,8 @@ interface SubagentMemberNames {
 
 `maxChildren` 是新委派的准入闸门，不是存活子级的硬上限。冷恢复（`restoreTarget`）重建既有子级时不经过该闸门，这是有意选择——恢复不是新派发——代价可见：`maxChildren: 2` 时，驻留子级 A 与 B 占满闸门，A 结算后释放，第三个委派 C 又填到 2/2，随后 `send_message` 冷恢复 A，于是存活子级变成三个，而上限写着两个。
 
+`maxTotalDescendants` 限制单个直接创建者在本进程内累计可产生的子级数，之后无论结算还是失败都计入。接纳在与并发 fan-out 统计同一个同步窗口内记账，因此并发启动观察不到过期总量；累计闸门的拒绝先于 fan-out 报告，因为等待不会改变它。冷恢复经过同一道闸门但不占新名额——该子级的创建已占——而已达上限的创建者连恢复也会拒绝。计数器仅存在于当前进程；配置项、运行时调低与重启归零见[包 README](../../packages/subagent/subagent/README.zh.md#cumulative-admission-limit)。
+
 `selectModel` 使用目标子级的 Session id，以及用户或确切在线祖先权限。选择与图片准入共用子级锁。目标不在线时，在其在线树根下以维护方式恢复：不占容量，不发布生命周期事件，不运行任务，也不产生完成通知。远程 `selectModelByUser` 操作检查目标 Session 授权，并保持用户默认值不变。[模型选择规则](../../packages/subagent/subagent/README.zh.md#child-model-choices)定义创建、步骤时序与兼容行为。
 
 ### 已知边界

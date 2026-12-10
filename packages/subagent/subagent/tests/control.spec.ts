@@ -273,6 +273,7 @@ describe('subagent prompt Remote', () => {
       ['DRAINING', 'subagent/delivery-unavailable'],
       ['ACTIVATION_CLOSING', 'subagent/delivery-unavailable'],
       ['ACTIVATION_LIMIT_REACHED', 'subagent/delivery-unavailable'],
+      ['TOTAL_LIMIT', 'subagent/delivery-unavailable'],
       ['NO_PROVIDER', 'gateway/internal'],
     ]
     for (const [thrown, code] of cases) {
@@ -405,6 +406,7 @@ describe('subagent model selection Remote', () => {
       ['ACTIVATION_CLOSING', 'subagent/model-selection-unavailable'],
       ['CONTINUATION_UNAVAILABLE', 'subagent/model-selection-unavailable'],
       ['PERSISTENCE_UNAVAILABLE', 'subagent/model-selection-unavailable'],
+      ['TOTAL_LIMIT', 'subagent/model-selection-unavailable'],
     ]
     for (const [thrown, code] of cases) {
       select.mockRejectedValue(new SubagentError('private provider detail', thrown))

@@ -43,6 +43,8 @@ export type SubagentErrorCode =
   | 'INVALID_DEPTH'
   /** Starting the child would exceed its creator's live direct-child cap; thrown as `SubagentFanoutError`. */
   | 'FANOUT_LIMIT'
+  /** Starting or restoring the child would exceed its creator's cumulative child cap; thrown as `SubagentTotalLimitError`. */
+  | 'TOTAL_LIMIT'
   /** An out-of-process child's working directory is relative or not enterable. */
   | 'INVALID_CWD'
   /** A local child cannot start because the working-directory service is absent. */

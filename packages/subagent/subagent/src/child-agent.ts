@@ -54,6 +54,28 @@ export class SubagentFanoutError extends SubagentError {
 }
 
 /**
+ * Thrown when a creator's cumulative child count would exceed its total cap;
+ * `code` is `TOTAL_LIMIT`. Unlike {@link SubagentFanoutError}, waiting frees
+ * nothing: settlement keeps the child in the count.
+ */
+export class SubagentTotalLimitError extends SubagentError {
+  /**
+   * @param parent - the direct creator whose cumulative budget is spent.
+   * @param current - the children it already created in this process.
+   * @param limit - the creator's `maxTotalDescendants`.
+   */
+  constructor(public readonly parent: SessionId, public readonly current: number, public readonly limit: number) {
+    super(
+      `subagent total ${current + 1} exceeds maxTotalDescendants ${limit}: at most ${limit} direct children`
+      + ' per parent over this process lifetime, counting settled and failed ones'
+      + ' (settling a child returns no budget; maxChildren and maxActiveSubagents are separate live caps)',
+      'TOTAL_LIMIT',
+    )
+    this.name = 'SubagentTotalLimitError'
+  }
+}
+
+/**
  * Resolve the child's delegation depth from its parent and enforce an optional
  * cap. The persisted parent header is the monotone floor, so a resumed parent
  * cannot delegate as if it were top-level.

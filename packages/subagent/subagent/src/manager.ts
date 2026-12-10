@@ -22,7 +22,7 @@ import type { SessionObservation, SessionQueryEngine } from '@deepseek-ai/dsh-se
 import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import {
   appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides,
-  childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentFanoutError,
+  childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentFanoutError, SubagentTotalLimitError,
 } from './child-agent.ts'
 import type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 import {
@@ -194,6 +194,12 @@ export class SubagentManager {
   private readonly closingRoots = new Set<Agent>()
   /** Sibling names held by creations that have not committed their catalog entry. */
   private readonly names = new SiblingNameReservations()
+  /**
+   * Direct creator Session id → children it created in this process. Monotone:
+   * settlement, failure, and disposal never decrement an entry, because the cap
+   * it serves counts cumulative delegation rather than live residency.
+   */
+  private readonly createdChildren = new Map<SessionId, number>()
   private draining = false
 
   /**
@@ -201,11 +207,13 @@ export class SubagentManager {
    * @param ctx - context providing Agents, Sessions, and teardown ownership.
    * @param host - descriptor reads and lifecycle publication owned by the service.
    * @param maxActiveSubagents - the current configured child capacity.
+   * @param maxTotalDescendants - the current configured cumulative child cap, or undefined for unlimited.
    */
   constructor(
     private readonly ctx: Context,
     private readonly host: SubagentHost,
     private readonly maxActiveSubagents: () => number,
+    private readonly maxTotalDescendants: () => number | undefined,
   ) {
     // Drain managed instances before Cordis releases their owning scope.
     const scope = ctx.plugin(function activationOwner() {})
@@ -969,14 +977,21 @@ export class SubagentManager {
     const { parent, maxChildren } = budget
     this.assertAdmitting(root)
     signal.throwIfAborted()
-    // Fan-out is admitted here rather than at the tool entry: one turn may
-    // delegate several children in the same tick, and this is the one
-    // synchronous window every startup path (local and external) passes
-    // through. Nothing awaits between the census and the claim below, so a
-    // concurrent startup cannot observe a stale count and slip past the cap.
-    if (parent !== undefined && maxChildren !== undefined) {
-      const current = this.liveChildrenOf(parent)
-      if (current >= maxChildren) throw new SubagentFanoutError(parent.id, current, maxChildren)
+    // Fan-out and the cumulative budget are admitted here rather than at the
+    // tool entry: one turn may delegate several children in the same tick, and
+    // this is the one synchronous window every startup path (local and
+    // external) passes through. Nothing awaits between each census and its
+    // claim, so a concurrent startup cannot observe a stale count and slip
+    // past either cap. The cumulative check runs first because its refusal is
+    // final: a full live count would only defer the same refusal until a child
+    // settles.
+    if (parent !== undefined) {
+      this.assertCreatedBelowLimit(parent.id)
+      if (maxChildren !== undefined) {
+        const current = this.liveChildrenOf(parent)
+        if (current >= maxChildren) throw new SubagentFanoutError(parent.id, current, maxChildren)
+      }
+      this.recordCreatedChild(parent.id)
     }
     const settled = Promise.withResolvers<void>()
     const controller = new AbortController()
@@ -1011,6 +1026,29 @@ export class SubagentManager {
       if (materialization.parent === parent && !materialization.published) active += 1
     }
     return active
+  }
+
+  /**
+   * Refuse a startup or restoration whose creator already spent its cumulative
+   * child budget. The count includes children that settled or failed, so a
+   * caller cannot regain room by waiting.
+   * @param creatorId - Session id of the child's direct creator.
+   * @throws {SubagentTotalLimitError} when the creator reached `maxTotalDescendants`.
+   */
+  private assertCreatedBelowLimit(creatorId: SessionId): void {
+    const limit = this.maxTotalDescendants()
+    if (limit === undefined) return
+    const created = this.createdChildren.get(creatorId) ?? 0
+    if (created >= limit) throw new SubagentTotalLimitError(creatorId, created, limit)
+  }
+
+  /**
+   * Charge one admitted child to its creator. The count is kept even while the
+   * cap is unset, so enabling it later compares against the real total.
+   * @param creatorId - Session id of the child's direct creator.
+   */
+  private recordCreatedChild(creatorId: SessionId): void {
+    this.createdChildren.set(creatorId, (this.createdChildren.get(creatorId) ?? 0) + 1)
   }
 
   /**
@@ -1642,6 +1680,13 @@ export class SubagentManager {
         )
       }
       const { ancestors, path } = await this.resolveCreationAncestry(source, signal, root)
+      // Restoration spends no cumulative budget — the child's creation already
+      // did — but it is still an admission, so an exhausted creator refuses it
+      // here. The direct creator is known only after its persisted ancestry
+      // resolves, which is why this gate sits after that read rather than in
+      // the synchronous window: it can never admit a new child past the cap.
+      // A child's resolved chain always ends at its direct creator.
+      this.assertCreatedBelowLimit(ancestors.at(-1) as SessionId)
       // Releasing a maintenance restoration cancels queued input, so leave pending input to an execution.
       const pending = source.projections?.values.inbox
       if (maintenanceSelection !== undefined && pending !== undefined

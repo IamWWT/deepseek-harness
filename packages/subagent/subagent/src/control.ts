@@ -97,6 +97,13 @@ export function rejectPrompt(error: unknown, childSessionId: SessionId, signal: 
           { childSessionId },
           { cause: error },
         )
+      case 'TOTAL_LIMIT':
+        throw new RemoteError(
+          'subagent/delivery-unavailable',
+          'subagent total admission limit reached for its creator; raise maxTotalDescendants or continue another child',
+          { childSessionId },
+          { cause: error },
+        )
       // A code outside the admission vocabulary is not the caller's move to make.
       default:
         break
@@ -158,6 +165,12 @@ export function rejectModelSelection(error: unknown, childSessionId: SessionId, 
       case 'PERSISTENCE_UNAVAILABLE':
         throw new RemoteError(
           'subagent/model-selection-unavailable', 'subagent model selection is temporarily unavailable',
+          { childSessionId }, { cause: error },
+        )
+      case 'TOTAL_LIMIT':
+        throw new RemoteError(
+          'subagent/model-selection-unavailable',
+          'subagent total admission limit reached for its creator; raise maxTotalDescendants or select on a resident child',
           { childSessionId }, { cause: error },
         )
       // Other backend failures do not expose provider details through Remote.
