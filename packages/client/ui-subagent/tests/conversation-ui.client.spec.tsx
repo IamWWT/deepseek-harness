@@ -728,8 +728,8 @@ describe('SubagentsSection', () => {
     expect(within(row).queryByRole('button', { name: /描述/ })).toBeNull()
     fireEvent.click(primary)
     expect(input.openChild).toHaveBeenCalledExactlyOnceWith({ parentSessionId: PARENT, childSessionId: CHILD, mode: 'continuable' })
-    // Opening a subagent closes the panel overlay; the section keeps its tree.
-    expect(dismissOverlay).toHaveBeenCalledOnce()
+    // In-place navigation preserves the parent panel when the reader returns.
+    expect(dismissOverlay).not.toHaveBeenCalled()
     expect(screen.getByRole('treeitem')).toBeTruthy()
   })
 

@@ -1,3 +1,14 @@
+- complementary "Session panel":
+  - region "Environment":
+    - heading "Environment" [level=2]
+    - text: workspace {{cwd}}
+  - region "Subagents":
+    - heading "Subagents" [level=2]
+    - text: 1 completed
+    - tree "Subagent sessions":
+      - treeitem "example editor recorded-grandchild · continuable · completed 0 tok · {{duration}}" [level=1]:
+        - text: example editor {{duration}}
+        - button "Open example editor in sidebar"
 - button "Task message received {{clock}}":
   - text: Task message received
   - time: {{clock}}

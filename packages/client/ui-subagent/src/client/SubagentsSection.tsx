@@ -85,10 +85,10 @@ function sectionOrder(
  * most recently active ones. The list shows five rows and then a fold control
  * that shows the rest, once that holds back two rows or more; the choice is
  * kept per Session. The section renders nothing while the Session has no
- * subagents and no failed catalog read. Showing it reads nothing: rows offer
- * expansion from locally known catalogs, and expanding a branch or retrying a
- * failed read prepares that level. Opening a subagent closes the panel's
- * overlay.
+ * subagents and no failed catalog read. Visible branches expand and prepare
+ * their missing descendants by default. Retrying a failed read prepares that
+ * level again. In-place navigation keeps the parent's panel visibility.
+ * Opening a subagent in the sidebar dismisses an overlapping panel.
  * @param props - Session hooks, panel owner values, the fold store, catalog actions, and copy.
  * @returns the section body, or null with nothing to show.
  */
@@ -125,6 +125,7 @@ export function SubagentsSection({
           openChildAside={openChildAside}
           prepareLevel={prepareLevel}
           onOpened={dismissOverlay}
+          closeOnNavigation={false}
           panelDetails={panelDetails}
           t={t}
         />

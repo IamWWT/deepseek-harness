@@ -4,7 +4,7 @@
     - text: /
     - 'button "Switch subagent: event-sourcing researcher"': event-sourcing researcher
   - text: Standard mode
-  - button "Session panel"
+  - button "Session panel" [expanded]
   - button "More actions"
   - button "Open right sidebar"
   - tablist:
@@ -14,6 +14,17 @@
 - navigation "Turn navigation":
   - button "Jump to turn 1"
   - button "Jump to turn 2"
+- complementary "Session panel":
+  - region "Environment":
+    - heading "Environment" [level=2]
+    - text: workspace {{cwd}}
+  - region "Subagents":
+    - heading "Subagents" [level=2]
+    - text: 1 completed
+    - tree "Subagent sessions":
+      - treeitem "example editor recorded-grandchild · continuable · completed 0 tok · {{duration}}" [level=1]:
+        - text: example editor {{duration}}
+        - button "Open example editor in sidebar"
 - button "Task message received {{clock}}":
   - text: Task message received
   - time: {{clock}}

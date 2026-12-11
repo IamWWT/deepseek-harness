@@ -295,48 +295,40 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('leaves the transcript centered where its start gutter cannot give the room, floats on request, and docks once it can', async () => {
+  it('narrows the transcript to keep docking, then falls back to an overlay at the width floor', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-panel-overlay'))
     await openSession()
     const toggle = page.locator('[data-session-panel-toggle]')
-    // A stored width holds the column at 880px in these frames, so the boundary is 880 + 32 + 348.
     await page.evaluate(() => { localStorage.setItem('dsh.conversation.contentWidth', '880') })
     onTestFinished(forgetWidth)
 
-    // The narrowest frame that makes room leaves the column its 32px side inset at the start edge.
+    // Give up a pixel of the preferred width to hold the entire docking gutter.
     await setFrame(TRANSCRIPT + 32 + DOCK_GUTTER)
     await shows(page, 'docked')
-    const last = await layout(page)
-    expect(last).toMatchObject({
-      column: TRANSCRIPT, before: 32, after: DOCK_GUTTER, inset: '316px', composerOffset: 0, probe: 1, expanded: 'true',
+    expect(await layout(page)).toMatchObject({
+      column: 879, before: 33, after: DOCK_GUTTER, inset: '315px', composerOffset: 0, probe: 1, expanded: 'true',
       panel: { width: 300, clear: 40, edge: 8 },
     })
-    // The start handle has no gutter left to sit in; the end handle keeps its place before the panel.
-    expect([last.handles.left.width, last.handles.right.width]).toEqual([0, 10])
 
-    // One pixel less makes none: the column stays centered at its width and the panel hides.
-    await setFrame(TRANSCRIPT + 32 + DOCK_GUTTER - 1)
-    await shows(page, null)
-    expect(await layout(page)).toMatchObject({
-      column: TRANSCRIPT, before: 189.5, after: 189.5, inset: '0px', probe: 0, expanded: 'false', panel: null,
-    })
-
-    // The toggle then opens it over the transcript, narrower than docked and at the same edge inset.
-    await toggle.click()
+    // Without space for both the width floor and the dock, the open panel floats.
+    await page.setViewportSize({ width: 700, height: page.viewportSize()!.height })
     await shows(page, 'overlay')
     const overlay = await layout(page)
-    expect(overlay).toMatchObject({ before: 189.5, inset: '0px', probe: 0, presentation: 'overlay', expanded: 'true', panel: { width: 280, edge: 8 } })
+    expect(overlay).toMatchObject({ inset: '0px', probe: 0, presentation: 'overlay', expanded: 'true', panel: { width: 280, edge: 8 } })
     expect(overlay.panel?.clear).toBeLessThan(0)
     await page.keyboard.press('Escape')
     await shows(page, null)
     expect((await layout(page)).expanded).toBe('false')
 
-    // An open overlay gives way to the docked panel once the frame can make the room.
     await toggle.click()
     await shows(page, 'overlay')
-    await setFrame(TRANSCRIPT + 32 + DOCK_GUTTER)
+    await setFrame(800)
     await shows(page, 'docked')
-    expect(await layout(page)).toMatchObject({ before: 32, after: DOCK_GUTTER, expanded: 'true', panel: { width: 300, clear: 40, edge: 8 } })
+    const restored = await layout(page)
+    expect(restored).toMatchObject({ after: DOCK_GUTTER, expanded: 'true' })
+    expect(restored.column).toBeLessThan(TRANSCRIPT)
+    await setGutter(DOCK_GUTTER + 100)
+    expect((await layout(page)).column).toBe(TRANSCRIPT)
     expect(tripwire.pageErrors).toEqual([])
   })
 
@@ -373,16 +365,13 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     await drag('right', 20, '920')
     expect(await layout(page)).toMatchObject({ column: 920, before: 428, after: 428, inset: '0px', presentation: 'docked' })
 
-    // Dragged wider than the start gutter can give, the column takes its room back: the panel hides and the column centers.
+    // The saved preference can exceed the room. The dock keeps its gutter until a wider frame can use that preference.
     await setGutter(260)
     expect(await layout(page)).toMatchObject({ column: 920, before: 132, after: DOCK_GUTTER, ...beside })
     await drag('left', -110, '1030')
-    await shows(page, null)
-    expect(await layout(page)).toMatchObject({ column: 1030, before: 185, after: 185, inset: '0px', probe: 0, expanded: 'false' })
-    // Narrowed again, the panel docks without the toggle.
-    await drag('left', 20, '990')
-    await shows(page, 'docked')
-    expect(await layout(page)).toMatchObject({ column: 990, before: 62, after: DOCK_GUTTER, ...beside })
+    expect(await layout(page)).toMatchObject({ column: 1019, before: 33, after: DOCK_GUTTER, ...beside })
+    await setGutter(DOCK_GUTTER + 100)
+    expect((await layout(page)).column).toBe(1030)
     expect(tripwire.pageErrors).toEqual([])
   })
 
@@ -528,16 +517,17 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     followsInset(entering, 'enter')
     expect(entering.at(-1)).toEqual({ inset: 176, motion: 'none', opacity: 1, edge: 8, sideways: 0 })
 
-    // A window resized past the room and back shows and hides the panel at once: no frame is in between.
+    // Resizing across the dock boundary changes presentation without a toggle animation.
     const viewport = moving.viewportSize()!
-    await moving.setViewportSize({ width: 1100, height: viewport.height })
-    await shows(moving, null)
+    await moving.setViewportSize({ width: 700, height: viewport.height })
+    await shows(moving, 'overlay')
     await moving.setViewportSize(viewport)
     await shows(moving, 'docked')
     const resized = await sampled()
     expect(resized.filter(frame => frame.motion === 'enter' || frame.motion === 'exit')).toEqual([])
     expect(resized.map(frame => frame.sideways).filter(range => range !== 0)).toEqual([])
-    expect(resized.filter(frame => frame.motion === 'none').every(frame => frame.opacity === 1 && frame.edge === 8)).toBe(true)
+    expect(resized.filter(frame => frame.motion === 'none').every(frame => frame.opacity === 1)).toBe(true)
+    expect(resized.at(-1)).toMatchObject({ motion: 'none', opacity: 1, edge: 8 })
 
     // A reload, like a switch to another Session, mounts the panel shown: it is opaque and in place in its first frame.
     await moving.reload({ waitUntil: 'load' })

@@ -197,6 +197,7 @@ function Switcher({
               prepareLevel={prepareLevel}
               onOpened={() => { close() }}
               focusFirst={open === 'keyboard'}
+              lazy
               t={t}
             />
           </div>

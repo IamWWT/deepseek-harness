@@ -39,13 +39,14 @@ interface CatalogRowsProps {
   catalog: SubagentCatalogSnapshot
   catalogs: Catalogs
   summaries: Readonly<Record<SessionId, SessionSummary>>
-  collapsed: ReadonlySet<SessionId>
+  isBranchOpen: (sessionId: SessionId) => boolean
   level: number
   openChild: (address: SubagentAddress) => void
   openChildAside: (address: SubagentAddress) => void
   refreshProjection: (parentSessionId: SessionId) => void
   toggleBranch: (childSessionId: SessionId) => void
   closeCatalog: () => void
+  closeOnNavigation: boolean
   panelDetails: CatalogTreeProps['panelDetails']
 }
 
@@ -219,8 +220,8 @@ function catalogProgress(entries: SubagentCatalogSnapshot['entries'], summaries:
 
 /** Render one catalog level and recurse into every row the reader has not collapsed. */
 function CatalogRows({
-  parentSessionId, currentSessionId, catalog, catalogs, summaries, collapsed, level,
-  openChild, openChildAside, refreshProjection, toggleBranch, closeCatalog, panelDetails, t,
+  parentSessionId, currentSessionId, catalog, catalogs, summaries, isBranchOpen, level,
+  openChild, openChildAside, refreshProjection, toggleBranch, closeCatalog, closeOnNavigation, panelDetails, t,
 }: CatalogRowsProps & { t: TranslateNS<typeof NS> }) {
   const dense = panelDetails !== undefined
   const [now, setNow] = useState(() => Date.now())
@@ -260,8 +261,7 @@ function CatalogRows({
         const requiresOpening = summaries[entry.id]?.formatStatus === 'migration-required'
           || childCatalog?.state === 'migration-required'
         const canExpand = canExpandCatalog(entry, catalogs, summaries)
-        // 下游：默认全展开，只有读者点过的分支才在 collapsed 里。
-        const isExpanded = canExpand && !collapsed.has(entry.id)
+        const isExpanded = canExpand && isBranchOpen(entry.id)
         const summary = summaries[entry.id]
         const description = entry.label || summary?.title
         const name = entryName(entry)
@@ -305,7 +305,7 @@ function CatalogRows({
             childSessionId: entry.id,
             mode: entry.mode,
           })
-          closeCatalog()
+          if (closeOnNavigation) closeCatalog()
         }
         const handleKey = (event: KeyboardEvent<HTMLDivElement>): void => {
           if (event.key === 'Enter' || event.key === ' ') {
@@ -430,13 +430,14 @@ function CatalogRows({
                   catalog={childCatalog}
                   catalogs={catalogs}
                   summaries={summaries}
-                  collapsed={collapsed}
+                  isBranchOpen={isBranchOpen}
                   level={level + 1}
                   openChild={openChild}
                   openChildAside={openChildAside}
                   refreshProjection={refreshProjection}
                   toggleBranch={toggleBranch}
                   closeCatalog={closeCatalog}
+                  closeOnNavigation={closeOnNavigation}
                   panelDetails={panelDetails}
                   t={t}
                 />
@@ -518,8 +519,12 @@ export interface CatalogTreeProps {
   prepareLevel: (parentSessionId: SessionId) => void
   /** Called after a row opened a Session, so a surrounding popover or overlay can close. */
   onOpened: () => void
+  /** Close the surface after navigating in the main view. */
+  closeOnNavigation?: boolean
   /** Focus the first row on mount, as a keyboard-opened popover does. */
   focusFirst?: boolean
+  /** Show the tree from its existing snapshot until a branch is expanded. */
+  lazy?: boolean
   /**
    * Renders the Session panel's row details. With it the tree lists one-line
    * rows, as the Session panel does, and each row shows its name, owner,
@@ -538,11 +543,10 @@ export interface CatalogTreeProps {
  */
 export function CatalogTree({
   rootSessionId, currentSessionId, catalog, catalogs, summaries,
-  openChild, openChildAside, prepareLevel, onOpened, focusFirst = false, panelDetails, t,
+  openChild, openChildAside, prepareLevel, onOpened, closeOnNavigation = true, focusFirst = false, lazy = false, panelDetails, t,
 }: CatalogTreeProps) {
-  // 下游（2026-12-11）：默认**全展开**。这里记的是「被读者收起的分支」，
-  // 空集合 = 每一层都展开；切会话/重开面板也保持全展开。
-  const [collapsed, setCollapsed] = useState<ReadonlySet<SessionId>>(() => new Set())
+  const [branchOverrides, setBranchOverrides] = useState<ReadonlyMap<SessionId, boolean>>(() => new Map())
+  const isBranchOpen = (sessionId: SessionId): boolean => branchOverrides.get(sessionId) ?? !lazy
   const treeRef = useRef<HTMLDivElement>(null)
   const prepared = useRef<ReadonlySet<SessionId>>(new Set())
   useEffect(() => {
@@ -556,9 +560,10 @@ export function CatalogTree({
    * 否则界面上只会看到第一层子智能体。读过一次记在 prepared 里，不会重复打接口。
    */
   useEffect(() => {
+    if (lazy) return
     const visit = (level: SubagentCatalogSnapshot): void => {
       for (const entry of level.entries) {
-        if (entry.mode === 'external' || collapsed.has(entry.id)) continue
+        if (entry.mode === 'external' || !isBranchOpen(entry.id) || summaries[entry.id]?.formatStatus === 'migration-required') continue
         const child = catalogs[entry.id]
         if (child === undefined || child.state === 'idle' || child.state === 'loading') {
           if (prepared.current.has(entry.id)) continue
@@ -583,19 +588,19 @@ export function CatalogTree({
       }
     }
     visit(root)
-    setCollapsed(current => new Set([...current, ...closing]))
+    setBranchOverrides((current) => {
+      const next = new Map(current)
+      for (const id of closing) next.set(id, false)
+      return next
+    })
   }
 
   const toggleBranch = (childSessionId: SessionId): void => {
-    if (!collapsed.has(childSessionId)) {
+    if (isBranchOpen(childSessionId)) {
       closeBranch(childSessionId)
       return
     }
-    setCollapsed((current) => {
-      const next = new Set(current)
-      next.delete(childSessionId)
-      return next
-    })
+    setBranchOverrides(current => new Map(current).set(childSessionId, true))
     prepareLevel(childSessionId)
   }
 
@@ -620,13 +625,14 @@ export function CatalogTree({
         catalog={catalog}
         catalogs={catalogs}
         summaries={summaries}
-        collapsed={collapsed}
+        isBranchOpen={isBranchOpen}
         level={1}
         openChild={openChild}
         openChildAside={openChildAside}
         refreshProjection={prepareLevel}
         toggleBranch={toggleBranch}
         closeCatalog={onOpened}
+        closeOnNavigation={closeOnNavigation}
         panelDetails={panelDetails}
         t={t}
       />
