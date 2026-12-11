@@ -2512,11 +2512,11 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
   "properties": {
     "description": {
       "type": "string",
-      "description": "A short (3-5 word) description of the delegated task, for display. Use the language of the user's current request."
+      "description": "A short (3-5 word) standing scope for this subagent, shown as its title. Name the function it keeps (code review, build and test, research), not the task of the moment: the label is frozen at creation and a later re-task does not rewrite it, so a task-shaped label goes stale the first time you reuse the slot. Put the current task in prompt. Use the language of the user's current request."
     },
     "name": {
       "type": "string",
-      "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on."
+      "description": "Optional short name for the subagent, unique among the subagents you create: lower-case letters, digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Name a role slot (reviewer, builder, researcher), not the current task: the name is the stable handle for re-tasking the same agent, which is what you should do under a cumulative cap — send_message to the existing agent instead of creating another one under a new task name. A name already in your catalog cannot be reused for a different child. Omitted names default to agent-1, agent-2, and so on."
     },
     "prompt": {
       "type": "string",
@@ -2561,7 +2561,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `list_agents`
 
-列出整棵 subagent 树：根代理和所有可达的可继续后代，包括调用方自身。共享容量报告 running/limit；容量受限时不要再创建代理。行包含名称、描述和状态。后代的名称是其相对根的路径，例如 reviewer/checker。可以向树中任意其他代理发送消息。running 表示正在工作；inactive 表示当前没有轮次在执行，不表示任务完成、成功或失败。corrupt、unsupported 或 unavailable 表示该行自身的后代目录无法读取，该行本身仍是可发送消息的成员。自身仍在线时，直属子代理结束会收到通知，无需反复查询其状态。使用 send_message 继续对话。
+List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. When a cumulative cap is configured, the report also carries your own budget: created counts every child you admitted in this process — settled and failed ones stay counted, because settling returns no budget — and totalLimit is the configured cap. A loaded member's row carries its own created count, so you can see how much of a collaborator's budget is already spent. When created reaches totalLimit you cannot delegate again until the process restarts; ask the user instead of retrying. Each row carries a name, a status, an optional description, and — for members loaded in this process — live progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens spent, and messages queued for its next step. A row's description is the label fixed when that agent was created — its standing role, not its current task, which lives in the conversation you send it. A descendant's name is its path from the root, such as reviewer/checker. running means it is working; inactive means no turn is executing; neither indicates task completion, success, or failure. Rows without progress numbers are not loaded, so their progress is unknown rather than zero; reading it would restore an idle conversation, which this call deliberately does not do. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. You can message any other agent in the subagent tree. While you remain active, you will be notified when a direct child finishes, so do not poll for completion; call this when you must decide what to do next and need to know who is still working, how long they have been at it, or whether they are stuck. Use send_message to continue the conversation.
 
 ```json
 {

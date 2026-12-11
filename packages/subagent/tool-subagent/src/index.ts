@@ -235,13 +235,19 @@ export function apply(ctx: Context, config: Config): void {
         description: {
           type: 'string',
           required: true,
-          description: 'A short (3-5 word) description of the delegated task, for display. '
-            + "Use the language of the user's current request.",
+          description: 'A short (3-5 word) standing scope for this subagent, shown as its title. Name the function it '
+            + 'keeps (code review, build and test, research), not the task of the moment: the label is frozen at creation '
+            + 'and a later re-task does not rewrite it, so a task-shaped label goes stale the first time you reuse the '
+            + 'slot. Put the current task in prompt. Use the language of the user\'s current request.',
         },
         name: {
           type: 'string',
           description: 'Optional short name for the subagent, unique among the subagents you create: lower-case letters, '
-            + 'digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. Omitted names default to agent-1, agent-2, and so on.',
+            + 'digits, and hyphens, starting with a letter, at most 32 characters; lead is reserved for the root agent. '
+            + 'Name a role slot (reviewer, builder, researcher), not the current task: the name is the stable handle for '
+            + 're-tasking the same agent, which is what you should do under a cumulative cap — send_message to the '
+            + 'existing agent instead of creating another one under a new task name. A name already in your catalog '
+            + 'cannot be reused for a different child. Omitted names default to agent-1, agent-2, and so on.',
         },
         prompt: {
           type: 'string',
