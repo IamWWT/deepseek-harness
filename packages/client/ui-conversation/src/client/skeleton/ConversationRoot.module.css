@@ -498,9 +498,16 @@
   /* Shared width axis for the transcript, dock cards, composer, and takeover
      cards. Main width controls publish the live body width and optional user
      preference; embedded occurrences override this adaptive axis below. */
-  --dsh-chat-content-width-resolved: var(
-    --dsh-chat-user-width,
-    clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px)
+  /* 下游改动（2026-12-11）：有「会话面板」这类要停靠的面要空间时，先把
+     自己的列让窄，再去要那块空间 —— 否则窄窗口（视口 - 偏好列宽 < 348px）
+     永远没有停靠空间，停靠面板只能退成浮层或消失。地板取 360px，
+     低于它就别再挤列（此时 `--dsh-chat-end-inset` 为 0，由面板改投浮层）。 */
+  --dsh-chat-content-width-resolved: min(
+    var(--dsh-chat-user-width, clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px)),
+    max(
+      360px,
+      calc(var(--dsh-conversation-viewport-width) - var(--dsh-chat-end-reserve, 0px) - var(--dsh-composer-side-clearance) - 17px)
+    )
   );
   --dsh-chat-content-width: var(--dsh-chat-content-width-resolved);
   --dsh-composer-card-max-width: calc(var(--dsh-chat-content-width) + 32px);

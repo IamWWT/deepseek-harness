@@ -50,8 +50,11 @@ describe('Conversation body end reserve', () => {
       '--dsh-chat-end-inset-resolved': "syntax: '<length>'; inherits: false; initial-value: 0px;",
     })
     // The inherited public names repeat a computed length, whose text changes only with the resolved width.
+    // 下游：有停靠请求时先让列变窄，再去要那块空间。
     expect(body['--dsh-chat-content-width-resolved']).toBe(
-      'var(--dsh-chat-user-width, clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px))',
+      'min(var(--dsh-chat-user-width, clamp(680px, calc(var(--dsh-conversation-column-width) * 0.64), 880px)),'
+      + ' max(360px, calc(var(--dsh-conversation-viewport-width) - var(--dsh-chat-end-reserve, 0px)'
+      + ' - var(--dsh-composer-side-clearance) - 17px)))',
     )
     expect(body['--dsh-chat-content-width']).toBe('var(--dsh-chat-content-width-resolved)')
   })
@@ -84,6 +87,15 @@ describe('Conversation body end reserve', () => {
     expect(inset(1260.04, 880, 348)).toBeCloseTo(315.96, 6)
     // A scrollport narrower than the content width has no reserve to give, with or without a request.
     expect([inset(600, 680, 348), inset(600, 680, 0)]).toEqual([0, 0])
+    // 下游：列先让窄，于是 1092 宽的视口也给得出 348px 的停靠空间。
+    const priceOf = (viewport: number, reserve: number): number => Math.min(
+      880, Math.max(360, viewport - reserve - 16 - 17),
+    )
+    expect([priceOf(1092, 348), priceOf(1092, 0)]).toEqual([711, 880])
+    expect(gutters(1092, priceOf(1092, 348), 348)).toEqual([33, 348])
+    // 地板之下（视口 740）不再挤列：没有停靠空间，界面改投浮层。
+    expect([priceOf(740, 348), reserveMax(740, priceOf(740, 348))]).toEqual([360, 348])
+    expect(inset(739, priceOf(739, 348), 348)).toBe(0)
   })
 
   it('pads the scrollport end by the inset and makes no room in an embedded occurrence', () => {
