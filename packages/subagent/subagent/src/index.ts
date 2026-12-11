@@ -205,9 +205,11 @@ interface BrowserPromptSource {
 /** Host configuration for continuable subagent capacity. */
 export interface Config {
   /** Maximum live children sharing uninterrupted continuable parent links; defaults to 8. */
-  maxActiveSubagents: Volatile<number>
-  /** Maximum children one parent may create over this process lifetime, settled and failed ones included; absent means unlimited. */
+  maxActiveSubagents: Volatile<number | undefined>
+  /** Maximum direct child seats for one parent, including settled children; absent means unlimited. */
   maxTotalDescendants: Volatile<number | undefined>
+  /** Maximum unique descendant seats for the root; the three-seat policy defaults to nine. */
+  maxTreeDescendants: Volatile<number | undefined>
   /** Default delegation depth for tools without an explicit limit; defaults to 1. */
   maxDepth: Volatile<number>
 }
@@ -216,8 +218,9 @@ export interface Config {
 export class SubagentRuntime extends TypertRemoteService {
   static Config = z.object({
     maxDepth: z.number().step(1).min(0).max(Number.MAX_SAFE_INTEGER).default(1).volatile(),
-    maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).default(8).volatile(),
+    maxActiveSubagents: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).volatile(),
     maxTotalDescendants: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).volatile(),
+    maxTreeDescendants: z.number().step(1).min(1).max(Number.MAX_SAFE_INTEGER).volatile(),
   })
   static inject = ['workingDirectory', 'sessionProjections']
   private providers = new Map<string, SubagentProvider>()
@@ -245,7 +248,7 @@ export class SubagentRuntime extends TypertRemoteService {
         identityOf: session => identityProjection.stateOf(session).identity,
         catalogOf: session => subagentCatalogProjectionDefinition.wire.view(catalogProjection.stateOf(session)),
         emitLifecycle: this.emitLifecycle,
-      }, () => this.maxActiveSubagents, () => this.config.maxTotalDescendants.get())
+      }, () => this.maxActiveSubagents, () => this.config.maxTotalDescendants.get(), () => this.maxTreeDescendants)
       this.manager = manager
       childCtx.effect(() => () => {
         /* v8 ignore else -- one injected binding owns the slot until its fiber disposes. */
@@ -256,7 +259,11 @@ export class SubagentRuntime extends TypertRemoteService {
 
   /** Current concurrency limit shared by all descendants in each subagent tree. */
   get maxActiveSubagents(): number {
-    return this.config.maxActiveSubagents.get()
+    return this.config.maxActiveSubagents.get() ?? this.maxTreeDescendants ?? 8
+  }
+
+  private get maxTreeDescendants(): number | undefined {
+    return this.config.maxTreeDescendants.get() ?? (this.config.maxTotalDescendants.get() === 3 ? 9 : undefined)
   }
 
   /**
@@ -345,7 +352,7 @@ export class SubagentRuntime extends TypertRemoteService {
    * Separate from {@link capacityOf} because the two numbers behave differently:
    * live slots come back when a child settles, whereas this count never does.
    * @param caller - exact live root or resident tree member.
-   * @returns children it admitted in this process and its configured cap, if any.
+   * @returns occupied direct seats and its configured cap, if any.
    */
   budgetOf(caller: Agent): SubagentBudget {
     return this.requireManager().budgetOf(caller)

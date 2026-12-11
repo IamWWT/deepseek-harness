@@ -242,6 +242,9 @@ describe('list_agents', () => {
       ['waiting-child', { status: 'idle' }],
     ])
     vi.spyOn(ctx.agents, 'get').mockImplementation(id => id === parent.id ? parent : agents.get(id) as never)
+    const budgetOf = ctx.subagents.budgetOf.bind(ctx.subagents)
+    vi.spyOn(ctx.subagents, 'budgetOf').mockImplementation(agent =>
+      agent === parent ? budgetOf(agent) : { created: 0 })
     const result = await callTool(ctx, 'list_agents', {}, parent)
     expect(result.isError).toBe(false)
     expect(text(result)).toBe(

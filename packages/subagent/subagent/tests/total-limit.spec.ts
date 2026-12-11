@@ -17,6 +17,7 @@ import { brandString } from '@deepseek-ai/dsh-brand'
 import { MockAdapter, textResponse } from '../../../core/agent-loop/tests/mock-adapter.ts'
 import SubagentRuntime, { SubagentError, SubagentTotalLimitError } from '../src/index.ts'
 import { subagentManager } from './manager-internals.ts'
+import { establishExternalCatalogChild } from '../src/catalog.ts'
 
 // Each persistence-backed temp root cleans up by closing its handle before
 // removing the directory: Windows rmSync over a dir holding a still-open handle
@@ -32,7 +33,7 @@ afterEach(async () => {
 })
 
 /** Boot the continuable stack: loop, persistence, session query, the spawn provider, and subagents. */
-async function setup(adapter: LlmAdapter, options: { maxTotalDescendants?: number } = {}) {
+async function setup(adapter: LlmAdapter, options: { maxTotalDescendants?: number; maxTreeDescendants?: number } = {}) {
   const ctx = new Context()
   await mountAgentLoopTestDependencies(ctx)
   const root = mkdtempSync(join(tmpdir(), 'dsh-subagent-total-'))
@@ -45,8 +46,7 @@ async function setup(adapter: LlmAdapter, options: { maxTotalDescendants?: numbe
   await ctx.plugin(TestSessionQuery)
   await mountWorkingDirectoryFixture(ctx)
   if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
-  await ctx.plugin(SubagentRuntime,
-    options.maxTotalDescendants === undefined ? {} : { maxTotalDescendants: options.maxTotalDescendants })
+  await ctx.plugin(SubagentRuntime, options)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['mock'], adapter)
   const parent = await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
@@ -137,9 +137,8 @@ describe('subagent cumulative admission limit', () => {
       expect(rejection).toBeInstanceOf(SubagentTotalLimitError)
       expect(rejection).toMatchObject({ code: 'TOTAL_LIMIT', parent: parent.id, current: 1, limit: 1 })
       expect(rejection?.message).toBe(
-        'subagent total 2 exceeds maxTotalDescendants 1: at most 1 direct children per parent over this '
-        + 'process lifetime, counting settled and failed ones (settling a child returns no budget; '
-        + 'maxChildren and maxActiveSubagents are separate live caps)',
+        'subagent total 2 exceeds maxTotalDescendants 1: at most 1 direct children'
+        + ' per parent, including settled children. Continue an existing child instead of creating one.',
       )
     } finally {
       await ctx.fiber.dispose()
@@ -164,14 +163,71 @@ describe('subagent cumulative admission limit', () => {
     }
   })
 
-  it('refuses a cold restoration once the creator exhausted its cumulative cap', async () => {
-    const { ctx, parent } = await setup(new MockAdapter([textResponse('done')]), { maxTotalDescendants: 1 })
+  it('continues or messages an occupied seat even when its creator is full', async () => {
+    const { ctx, parent } = await setup(
+      new MockAdapter([textResponse('done'), textResponse('continued'), textResponse('messaged')]),
+      { maxTotalDescendants: 1 },
+    )
     parkParent(ctx, parent)
     try {
       const child = await ctx.subagents.startActivation(startSpec(parent))
       await waitNoActivation(ctx, child.childId)
-      await expect(queuePrompt(ctx, child.childId, message('continue')))
-        .rejects.toBeInstanceOf(SubagentTotalLimitError)
+      await expect(queuePrompt(ctx, child.childId, message('continue'))).resolves.toBeDefined()
+      await waitNoActivation(ctx, child.childId)
+      await expect(ctx.subagents.sendMessage(parent, child.childId, message('next task'), { signal: testSignal }))
+        .resolves.toBeDefined()
+      await waitNoActivation(ctx, child.childId)
+      expect(ctx.subagents.budgetOf(parent)).toEqual({ created: 1, totalLimit: 1 })
+      await expect(ctx.subagents.startActivation(startSpec(parent))).rejects.toMatchObject({ code: 'TOTAL_LIMIT' })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('counts occupied seats found in a restored parent catalog before admitting new work', async () => {
+    const { ctx, parent } = await setup(new MockAdapter([]), { maxTotalDescendants: 3, maxTreeDescendants: 1 })
+    try {
+      establishExternalCatalogChild(parent.session, brandString<SessionId>('past-child'), 'Previously allocated', 'past-child')
+      await expect(ctx.subagents.startActivation(startSpec(parent)))
+        .rejects.toMatchObject({ code: 'TOTAL_LIMIT', root: parent.id, current: 1, limit: 1 })
+      expect(ctx.subagents.budgetOf(parent)).toEqual({ created: 1, totalLimit: 3, treeCreated: 1, treeLimit: 1 })
+    } finally {
+      await ctx.fiber.dispose()
+    }
+  })
+
+  it('counts three coordinator seats inside the nine-seat tree limit', async () => {
+    const { ctx, parent } = await setup(
+      new MockAdapter(['hang', 'hang', 'hang', ...Array.from({ length: 6 }, () => textResponse('done')), textResponse('reused')]),
+      { maxTotalDescendants: 3 },
+    )
+    parkParent(ctx, parent)
+    try {
+      const coordinators: Agent[] = []
+      for (let index = 0; index < 3; index++) {
+        const child = await ctx.subagents.startActivation({ ...startSpec(parent), maxDepth: 2 })
+        coordinators.push(ctx.agents.get(child.childId)!)
+      }
+      await expect(ctx.subagents.startActivation(startSpec(parent))).rejects.toMatchObject({
+        code: 'TOTAL_LIMIT', parent: parent.id, current: 3, limit: 3,
+      })
+      const leaves: SessionId[] = []
+      for (const coordinator of coordinators.slice(0, 2)) {
+        for (let index = 0; index < 3; index++) {
+          const leaf = await ctx.subagents.startActivation({ ...startSpec(coordinator), maxDepth: 2 })
+          leaves.push(leaf.childId)
+          await waitNoActivation(ctx, leaf.childId)
+        }
+        await expect(ctx.subagents.startActivation({ ...startSpec(coordinator), maxDepth: 2 }))
+          .rejects.toMatchObject({ code: 'TOTAL_LIMIT', parent: coordinator.id, current: 3, limit: 3 })
+      }
+      await expect(ctx.subagents.startActivation({ ...startSpec(coordinators[2]!), maxDepth: 2 }))
+        .rejects.toMatchObject({ code: 'TOTAL_LIMIT', root: parent.id, current: 9, limit: 9 })
+      const leaf = leaves[0]!
+      await expect(ctx.subagents.sendMessage(parent, leaf, message('continue this seat'), { signal: testSignal }))
+        .resolves.toBeDefined()
+      await waitNoActivation(ctx, leaf)
+      expect(ctx.subagents.budgetOf(parent)).toMatchObject({ created: 3, treeCreated: 9 })
     } finally {
       await ctx.fiber.dispose()
     }

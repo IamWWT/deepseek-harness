@@ -23,6 +23,7 @@ import type { ObjectJsonSchema } from '@deepseek-ai/dsh-tools'
 import {
   appendDelegatedPolicyOverrides, applyChildComposition, captureDelegatedPolicyOverrides,
   childSessionMeta, resolveChildAgentOptions, resolveChildDepth, SubagentFanoutError, SubagentTotalLimitError,
+  SubagentTreeLimitError,
 } from './child-agent.ts'
 import type { ChildComposition, DelegatedPolicyOverrides } from './child-agent.ts'
 import {
@@ -33,6 +34,7 @@ import { foldSubagentDescriptor, snapshotSubagentDescriptor } from './descriptor
 import type { SubagentDescriptorData } from './descriptor.ts'
 import { catalogNames, establishCatalogChild, establishExternalCatalogChild } from './catalog.ts'
 import { SubagentError } from './error.ts'
+import { listDescendants } from './list-children.ts'
 import { requireInitialModel, restorationOptions } from './model-selection.ts'
 import type { LifecycleEmitter } from './lifecycle.ts'
 import { ROOT_AGENT_NAME, SiblingNameReservations, agentAddress, joinAgentPath, parentAgentPath } from './names.ts'
@@ -195,11 +197,13 @@ export class SubagentManager {
   /** Sibling names held by creations that have not committed their catalog entry. */
   private readonly names = new SiblingNameReservations()
   /**
-   * Direct creator Session id → children it created in this process. Monotone:
-   * settlement, failure, and disposal never decrement an entry, because the cap
-   * it serves counts cumulative delegation rather than live residency.
+   * Direct creator Session id → occupied child seats, including imported catalogs.
+   * A child that settled still occupies its seat.
    */
   private readonly createdChildren = new Map<SessionId, number>()
+  private readonly treeSeatCounts = new WeakMap<Agent, number>()
+  private readonly treeCensus = new WeakMap<Agent, Promise<void>>()
+  private readonly seededTrees = new WeakSet<Agent>()
   private draining = false
 
   /**
@@ -207,13 +211,15 @@ export class SubagentManager {
    * @param ctx - context providing Agents, Sessions, and teardown ownership.
    * @param host - descriptor reads and lifecycle publication owned by the service.
    * @param maxActiveSubagents - the current configured child capacity.
-   * @param maxTotalDescendants - the current configured cumulative child cap, or undefined for unlimited.
+   * @param maxTotalDescendants - the direct-child seat cap, or undefined for unlimited.
+   * @param maxTreeDescendants - the tree-wide seat cap, or undefined for unlimited.
    */
   constructor(
     private readonly ctx: Context,
     private readonly host: SubagentHost,
     private readonly maxActiveSubagents: () => number,
     private readonly maxTotalDescendants: () => number | undefined,
+    private readonly maxTreeDescendants: () => number | undefined,
   ) {
     // Drain managed instances before Cordis releases their owning scope.
     const scope = ctx.plugin(function activationOwner() {})
@@ -378,6 +384,8 @@ export class SubagentManager {
     const parent = spec.parent
     this.assertAdmitting(parent)
     const ancestry = this.ancestryForChild(parent)
+    const census = this.prepareTreeCensus(ancestry.root)
+    if (census !== undefined) await census
     const reservation = this.reserveName(parent, spec.name)
     const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation.name)
     try {
@@ -506,6 +514,8 @@ export class SubagentManager {
     if (delivery === 'caller' && requestedName !== undefined) {
       throw new SubagentError('agent names require a cataloged child; caller-delivered external runs are not cataloged', 'UNSUPPORTED_CAPABILITY')
     }
+    const census = this.prepareTreeCensus(ancestry.root)
+    if (census !== undefined) await census
     // Only parent-delivered external runs enter the catalog, so only they hold a name.
     const reservation = delivery === 'parent' ? this.reserveName(parent, requestedName) : undefined
     const path = joinAgentPath(this.pathOf(parent, ancestry.root), reservation?.name)
@@ -986,12 +996,15 @@ export class SubagentManager {
     // final: a full live count would only defer the same refusal until a child
     // settles.
     if (parent !== undefined) {
-      this.assertCreatedBelowLimit(parent.id)
+      this.assertCreatedBelowLimit(parent)
+      const treeLimit = this.maxTreeDescendants()
+      const treeSeats = this.treeSeatCounts.get(root) ?? 0
+      if (treeLimit !== undefined && treeSeats >= treeLimit) throw new SubagentTreeLimitError(root.id, treeSeats, treeLimit)
       if (maxChildren !== undefined) {
         const current = this.liveChildrenOf(parent)
         if (current >= maxChildren) throw new SubagentFanoutError(parent.id, current, maxChildren)
       }
-      this.recordCreatedChild(parent.id)
+      this.changeSeatCount(root, parent, 1)
     }
     const settled = Promise.withResolvers<void>()
     const controller = new AbortController()
@@ -1001,6 +1014,7 @@ export class SubagentManager {
     }
     this.materializations.add(materialization)
     return start(AbortSignal.any([signal, controller.signal]), materialization).catch((error: unknown) => {
+      if (parent !== undefined && !materialization.published) this.changeSeatCount(root, parent, -1)
       if (error instanceof Error && error.name === 'AbortError') this.assertAdmitting(root)
       throw error
     }).finally(() => {
@@ -1028,27 +1042,45 @@ export class SubagentManager {
     return active
   }
 
-  /**
-   * Refuse a startup or restoration whose creator already spent its cumulative
-   * child budget. The count includes children that settled or failed, so a
-   * caller cannot regain room by waiting.
-   * @param creatorId - Session id of the child's direct creator.
-   * @throws {SubagentTotalLimitError} when the creator reached `maxTotalDescendants`.
-   */
-  private assertCreatedBelowLimit(creatorId: SessionId): void {
-    const limit = this.maxTotalDescendants()
-    if (limit === undefined) return
-    const created = this.createdChildren.get(creatorId) ?? 0
-    if (created >= limit) throw new SubagentTotalLimitError(creatorId, created, limit)
+  /** Load durable occupied seats once before the first admission in a restored tree. */
+  private prepareTreeCensus(root: Agent): Promise<void> | undefined {
+    if (this.maxTotalDescendants() === undefined && this.maxTreeDescendants() === undefined) return undefined
+    if (this.seededTrees.has(root)) return undefined
+    const pending = this.treeCensus.get(root)
+    if (pending !== undefined) return pending
+    if (this.host.catalogOf(root.session).length === 0) {
+      this.seededTrees.add(root)
+      return undefined
+    }
+    const census = listDescendants(this.ctx, root.id).then((entries) => {
+      const direct = new Map<SessionId, number>()
+      for (const entry of entries) direct.set(entry.parentId, (direct.get(entry.parentId) ?? 0) + 1)
+      for (const [id, count] of direct) {
+        this.createdChildren.set(id, Math.max(count, this.createdChildren.get(id) ?? 0))
+      }
+      this.treeSeatCounts.set(root, Math.max(entries.length, this.treeSeatCounts.get(root) ?? 0))
+      this.seededTrees.add(root)
+    }).finally(() => { this.treeCensus.delete(root) })
+    this.treeCensus.set(root, census)
+    return census
   }
 
-  /**
-   * Charge one admitted child to its creator. The count is kept even while the
-   * cap is unset, so enabling it later compares against the real total.
-   * @param creatorId - Session id of the child's direct creator.
-   */
-  private recordCreatedChild(creatorId: SessionId): void {
-    this.createdChildren.set(creatorId, (this.createdChildren.get(creatorId) ?? 0) + 1)
+  /** Reject a new direct seat when the creator's catalog and reservations already fill the cap. */
+  private assertCreatedBelowLimit(creator: Agent): void {
+    const limit = this.maxTotalDescendants()
+    if (limit === undefined) return
+    const created = this.createdSeatsOf(creator)
+    if (created >= limit) throw new SubagentTotalLimitError(creator.id, created, limit)
+  }
+
+  private createdSeatsOf(creator: Agent): number {
+    return Math.max(this.createdChildren.get(creator.id) ?? 0, this.host.catalogOf(creator.session).length)
+  }
+
+  private changeSeatCount(root: Agent, parent: Agent, change: 1 | -1): void {
+    const existing = change === 1 ? this.createdSeatsOf(parent) : (this.createdChildren.get(parent.id) ?? 1)
+    this.createdChildren.set(parent.id, existing + change)
+    this.treeSeatCounts.set(root, (this.treeSeatCounts.get(root) ?? 0) + change)
   }
 
   /**
@@ -1141,20 +1173,23 @@ export class SubagentManager {
   }
 
   /**
-   * Observe one creator's cumulative child budget.
+   * Observe one creator's occupied direct seats.
    *
    * Deliberately a separate read from {@link capacityOf}: live slots free up on
-   * settlement, this count does not, and a caller planning its next delegation
-   * needs the non-returning number. The cap is re-read per call so a volatile
+   * settlement, whereas the seat remains in the catalog. The cap is re-read per call so a volatile
    * config change shows up without rebuilding the manager.
    * @param caller - exact live root or resident tree member.
-   * @returns children it admitted in this process and its configured cap, if any.
+   * @returns occupied direct seats and the configured limit, if any.
    */
   budgetOf(caller: Agent): SubagentBudget {
     const totalLimit = this.maxTotalDescendants()
+    const root = this.resident.get(caller.id)?.root ?? caller
+    const treeLimit = this.maxTreeDescendants()
+    const treeCreated = this.treeSeatCounts.get(root)
     return {
-      created: this.createdChildren.get(caller.id) ?? 0,
+      created: this.createdSeatsOf(caller),
       ...totalLimit === undefined ? {} : { totalLimit },
+      ...treeLimit === undefined ? {} : { treeLimit, ...treeCreated === undefined ? {} : { treeCreated } },
     }
   }
 
@@ -1698,13 +1733,6 @@ export class SubagentManager {
         )
       }
       const { ancestors, path } = await this.resolveCreationAncestry(source, signal, root)
-      // Restoration spends no cumulative budget — the child's creation already
-      // did — but it is still an admission, so an exhausted creator refuses it
-      // here. The direct creator is known only after its persisted ancestry
-      // resolves, which is why this gate sits after that read rather than in
-      // the synchronous window: it can never admit a new child past the cap.
-      // A child's resolved chain always ends at its direct creator.
-      this.assertCreatedBelowLimit(ancestors.at(-1) as SessionId)
       // Releasing a maintenance restoration cancels queued input, so leave pending input to an execution.
       const pending = source.projections?.values.inbox
       if (maintenanceSelection !== undefined && pending !== undefined

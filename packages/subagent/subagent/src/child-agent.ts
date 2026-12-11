@@ -61,17 +61,27 @@ export class SubagentFanoutError extends SubagentError {
 export class SubagentTotalLimitError extends SubagentError {
   /**
    * @param parent - the direct creator whose cumulative budget is spent.
-   * @param current - the children it already created in this process.
+   * @param current - the direct seats already occupied.
    * @param limit - the creator's `maxTotalDescendants`.
    */
   constructor(public readonly parent: SessionId, public readonly current: number, public readonly limit: number) {
     super(
       `subagent total ${current + 1} exceeds maxTotalDescendants ${limit}: at most ${limit} direct children`
-      + ' per parent over this process lifetime, counting settled and failed ones'
-      + ' (settling a child returns no budget; maxChildren and maxActiveSubagents are separate live caps)',
+      + ' per parent, including settled children. Continue an existing child instead of creating one.',
       'TOTAL_LIMIT',
     )
     this.name = 'SubagentTotalLimitError'
+  }
+}
+
+/** A fresh seat would exceed the root's total delegation roster. */
+export class SubagentTreeLimitError extends SubagentError {
+  constructor(public readonly root: SessionId, public readonly current: number, public readonly limit: number) {
+    super(
+      `subagent tree has ${current}/${limit} descendant seats (maxTreeDescendants). Continue an existing child.`,
+      'TOTAL_LIMIT',
+    )
+    this.name = 'SubagentTreeLimitError'
   }
 }
 

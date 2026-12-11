@@ -223,6 +223,8 @@ export function registerListAgents(ctx: Context): ToolDefinition {
           created: { type: 'integer', required: true },
           /** Configured `maxTotalDescendants`; absent when the cap is unset. */
           totalLimit: { type: 'integer' },
+          treeCreated: { type: 'integer' },
+          treeLimit: { type: 'integer' },
           agents: {
             type: 'array', required: true,
             items: {
@@ -254,7 +256,10 @@ export function registerListAgents(ctx: Context): ToolDefinition {
         const lines = [`Subagent capacity: running=${value.running}, limit=${value.limit}`]
         if (value.totalLimit !== undefined) {
           lines.push(`Subagent budget: created=${value.created}/${value.totalLimit}`
-            + ' (cumulative; settled and failed children stay counted, and settling frees no budget)')
+            + ' (occupied direct seats; reuse an existing child when all seats are taken)')
+        }
+        if (value.treeLimit !== undefined) {
+          lines.push(`Subagent tree seats: ${value.treeCreated ?? '?'}/${value.treeLimit} (excluding the root)`)
         }
         for (const entry of value.agents) {
           const activity = describeActivity(entry)
@@ -289,9 +294,11 @@ export function registerListAgents(ctx: Context): ToolDefinition {
           ...agent === undefined ? {} : { created: ctx.subagents.budgetOf(agent).created },
         }
       }))
+      const budget = ctx.subagents.budgetOf(parent)
       return {
         ...ctx.subagents.capacityOf(parent),
-        ...ctx.subagents.budgetOf(parent),
+        ...budget,
+        ...budget.treeLimit === undefined ? {} : { treeCreated: Math.max(budget.treeCreated ?? 0, entries.length) },
         agents: [
           // The caller is the root here: its own progress needs no reporting.
           { name: ROOT_AGENT_NAME, status: statusOf(ctx.agents, root.id), description: 'root agent' },
