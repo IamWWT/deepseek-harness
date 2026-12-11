@@ -103,7 +103,9 @@ export function apply(ctx: Context, config: Config = {}): void {
           guidance.push('When you finish, use send_message to send a self-contained result to the agent that delegated you. '
             + 'Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.')
         }
-        guidance.push('Use list_agents({}) to find your collaborator agents and their names.')
+        guidance.push('Use list_agents({}) to find your collaborator agents and their names. '
+          + 'The same call reports live progress for loaded members: elapsed turn time, turn number, whether a step is '
+          + 'still running, tokens spent, and queued messages. Read it when you need to know who is still working or stuck.')
         identity += '\n\n' + guidance.join('\n')
         return identity
       } catch (error: unknown) {

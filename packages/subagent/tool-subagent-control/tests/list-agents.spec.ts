@@ -246,7 +246,7 @@ describe('list_agents', () => {
     expect(text(result)).toBe(
       'Subagent capacity: running=0, limit=8\nlead [inactive] — root agent\n'
       + `${started.childId} [inactive] — real child\n`
-      + 'runner [running] — still working\n'
+      + 'runner [running] starting — still working\n'
       + 'waiting-child [inactive] — waiting on descendants',
     )
   })
@@ -359,7 +359,7 @@ describe('list_agents', () => {
     expect(text(result)).toBe(
       'Subagent capacity: running=1, limit=8\nlead [inactive] — root agent\n'
       + 'agent-1 [inactive] — waiting branch\n'
-      + 'agent-1/agent-1 [running] — nested leaf',
+      + 'agent-1/agent-1 [running] turn 1 (step running) — nested leaf',
     )
 
     expect(text(await callTool(ctx, 'list_agents', {}, ctx.agents.get(grandchild.childId)))).toBe(text(result))
@@ -436,10 +436,10 @@ describe('list_agents', () => {
 
     const expected = [
       'Subagent capacity: running=2, limit=8\nlead [inactive] — root agent',
-      'agent-1 [running] — alpha task',
+      'agent-1 [running] turn 1 (step running) — alpha task',
       'agent-2 [inactive] — beta task',
       'agent-3 [inactive] — gamma task',
-      'agent-4 [running] — delta task',
+      'agent-4 [running] turn 1 (step running) — delta task',
     ].join('\n')
     for (const caller of [parent, ctx.agents.get(alpha), ctx.agents.get(delta)]) {
       const result = await callTool(ctx, 'list_agents', {}, caller)
@@ -451,5 +451,36 @@ describe('list_agents', () => {
     releaseDelta.resolve(undefined)
     await waitNoActivation(ctx, alpha)
     await waitNoActivation(ctx, delta)
+  })
+
+  it('reports live progress for a loaded member and leaves a cold idle member unprobed', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('alpha'), gate: release.promise }])
+    const { ctx, parent } = await setupWith(adapter)
+    const running = (await ctx.subagents.startActivation({
+      delivery: 'caller', provider: 'spawn', label: 'live work',
+      prompt: [{ type: 'text', text: 'live work' }], parent, signal: testToolSignal,
+    })).childId
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+    // A settled child whose Agent is gone: reading it would restore the log.
+    const cold = (await ctx.subagents.startActivation({
+      delivery: 'caller', provider: 'spawn', label: 'cold work',
+      prompt: [{ type: 'text', text: 'cold work' }], parent, signal: testToolSignal,
+    })).childId
+    await waitNoActivation(ctx, cold)
+
+    const result = await callTool(ctx, 'list_agents', {}, parent)
+    expect(result.isError).toBe(false)
+    const rows = (result.value as { agents: { name: string }[] }).agents
+    const live = rows.find(row => row.name === 'agent-1')
+    expect(live).toMatchObject({ status: 'running', turn: 1, stepOpen: true })
+    // The idle child is still a member the model can message, but its progress
+    // is unknown rather than zero: no turn, no tokens, no Session read.
+    // The cold row keeps its durable shape with no progress keys at all, which
+    // is what "not loaded, so unknown" must look like to the model.
+    expect(rows.find(row => row.name === 'agent-2')).toEqual({ name: 'agent-2', status: 'inactive', description: 'cold work' })
+
+    release.resolve(undefined)
+    await waitNoActivation(ctx, running)
   })
 })

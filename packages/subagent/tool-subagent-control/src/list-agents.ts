@@ -1,4 +1,14 @@
-/** Discover the caller's entire subagent tree; the control plugin owns registration. */
+/**
+ * Discover the caller's entire subagent tree and, for every loaded member,
+ * its live progress; the control plugin owns registration.
+ *
+ * The tree shape comes from durable parent catalogs. Progress comes from the
+ * member's own Session projections — the same folds the web client renders in
+ * the subagents panel — so the model and the user read one truth instead of
+ * two. Only loaded members are probed: a cold Session observation restores the
+ * whole log, which costs memory and would make a status call a wake-up.
+ * @module @deepseek-ai/dsh-tool-subagent-control/list-agents
+ */
 
 import type { Context } from '@deepseek-ai/cordis'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
@@ -8,11 +18,26 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 
-
 type ListAgentsStatus = 'running' | 'inactive' | 'corrupt' | 'unsupported' | 'unavailable'
 
+/** Live progress of one loaded tree member; every field is independently absent. */
+interface ListAgentsActivity {
+  /** Accumulated turn time in milliseconds; the open turn counts up to this read. */
+  readonly elapsedMs?: number
+  /** Latest turn number recorded by the member; absent before its first turn. */
+  readonly turn?: number
+  /** Whether a step is still open, meaning the member is inside a model call or tool execution. */
+  readonly stepOpen?: boolean
+  /** Summed provider usage of every bucket; absent when the member reported none. */
+  readonly tokens?: number
+  /** Messages waiting for the member's next step; absent when none are pending. */
+  readonly pending?: number
+  /** Whether the member's latest closed turn finished normally; absent while one is open. */
+  readonly completed?: boolean
+}
+
 /** One model-facing tree member; unreadable branches report their failure as status. */
-interface ListAgentsEntry {
+interface ListAgentsEntry extends Partial<ListAgentsActivity> {
   readonly name: string
   readonly status: ListAgentsStatus
   readonly description?: string
@@ -23,17 +48,120 @@ function statusOf(agents: { get(id: SessionId): Agent | undefined }, id: Session
   return agents.get(id)?.status === 'running' ? 'running' : 'inactive'
 }
 
+/**
+ * Fold one loaded member's progress from live process state and its own
+ * Session projections.
+ * @param ctx - context carrying the Session query service and the Agent loop.
+ * @param id - the member's Session identity.
+ * @param running - whether the member currently executes a turn.
+ * @param now - reference time for the open turn's duration.
+ * @param signal - cancellation forwarded to the Session observation.
+ * @returns the activity, or `undefined` when the member is not loaded or unreadable.
+ */
+async function probeActivity(
+  ctx: Context,
+  id: SessionId,
+  running: boolean,
+  now: number,
+  signal: AbortSignal,
+): Promise<ListAgentsActivity | undefined> {
+  const query = ctx.get('sessionQuery')
+  const agent = ctx.agents.get(id)
+  // A member without a live Agent would need a cold restore; this call stays
+  // read-only and cheap by reporting only its durable status instead.
+  if (query === undefined || agent === undefined) return undefined
+  try {
+    // Turn and step positions belong to the Agent registry's own projection
+    // handle, which is not part of the summary projection map.
+    const boundary = ctx.agents.turnBoundaryOf(agent.session)
+    using observation = await query.observeSession(id, { signal })
+    const values = observation.projections?.values
+    const timing = values?.subagentTiming
+    const usage = values?.tokenUsage
+    const pending = values?.inbox?.['next-step'].length
+    const tokens = usage === undefined
+      ? undefined
+      : usage.uncachedInputTokens + usage.outputTokens
+        + usage.cacheReadTokens + usage.cacheWriteTokens
+    const elapsedMs = timing === undefined
+      ? undefined
+      : timing.settledMs + (timing.active === undefined
+        ? 0
+        : Math.max(0, (running ? now : timing.active.through) - timing.active.since))
+    // Every field is independently absent: a member may have timing but no
+    // usage, or usage but no descriptor-backed timing fold. A zero duration or
+    // turn number carries no information, so it stays out of the payload
+    // instead of padding every idle row.
+    return {
+      ...elapsedMs === undefined || elapsedMs <= 0 ? {} : { elapsedMs },
+      ...boundary.lastTurn <= 0
+        ? {}
+        : { turn: boundary.lastTurn, stepOpen: boundary.lastStepBoundary?.kind === 'start' },
+      ...tokens === undefined ? {} : { tokens },
+      ...pending === undefined || pending === 0 ? {} : { pending },
+      ...timing?.lastTurnCompleted === undefined ? {} : { completed: timing.lastTurnCompleted },
+    }
+  } catch (error) {
+    if (signal.aborted) throw error
+    // An unreadable member is still a tree member; its status row carries the
+    // catalog diagnostic and the activity is simply unknown.
+    return undefined
+  }
+}
+
+/** One projected row paired with the Session identity its activity probe needs. */
+interface ProjectedRow {
+  readonly id: SessionId
+  readonly row: ListAgentsEntry
+}
+
 /** Project one service row into the model-facing entry, or omit a one-shot or external child. */
 function project(
   agents: { get(id: SessionId): Agent | undefined },
   entry: SubagentDescendantListEntry,
-): ListAgentsEntry | undefined {
+): ProjectedRow | undefined {
   const name = entry.path ?? entry.id
-  if (entry.kind === 'diagnostic') return { name, status: entry.reason }
+  if (entry.kind === 'diagnostic') return { id: entry.id, row: { name, status: entry.reason } }
   // One-shot children cannot be continued by send_message, so the model
   // never selects them; discovery still traversed them for descendants.
   if (entry.mode !== 'continuable') return undefined
-  return { name, status: statusOf(agents, entry.id), description: entry.label }
+  return { id: entry.id, row: { name, status: statusOf(agents, entry.id), description: entry.label } }
+}
+
+/** Compact whole-second duration: `48s`, `12m34s`, `2h05m`, `3d04h`. */
+function formatElapsed(ms: number): string {
+  const totalSeconds = Math.floor(Math.max(0, ms) / 1_000)
+  const minutes = Math.floor(totalSeconds / 60)
+  const hours = Math.floor(minutes / 60)
+  const days = Math.floor(hours / 24)
+  if (days > 0) return `${days}d${String(hours % 24).padStart(2, '0')}h`
+  if (hours > 0) return `${hours}h${String(minutes % 60).padStart(2, '0')}m`
+  if (minutes > 0) return `${minutes}m${String(totalSeconds % 60).padStart(2, '0')}s`
+  return `${totalSeconds}s`
+}
+
+/** Compact token count: `812`, `18.4k`, `1.3M`. */
+function formatTokens(value: number): string {
+  if (value < 1_000) return String(value)
+  if (value < 1_000_000) return `${Math.round(value / 100) / 10}k`
+  return `${Math.round(value / 100_000) / 10}M`
+}
+
+/** One compact progress phrase per row, so a status read stays short. */
+function describeActivity(entry: ListAgentsEntry): string {
+  const parts: string[] = []
+  // Whole-second precision means a fresh turn reads as `0s`; that is noise, so
+  // a running member below one second reports its position instead.
+  if (entry.elapsedMs !== undefined && entry.elapsedMs >= 1_000) parts.push(formatElapsed(entry.elapsedMs))
+  if (entry.status === 'running') {
+    if (entry.turn === undefined) parts.push('starting')
+    else parts.push(`turn ${entry.turn} (${entry.stepOpen === true ? 'step running' : 'between steps'})`)
+  } else if (entry.turn !== undefined) {
+    parts.push(`turn ${entry.turn}${entry.completed === false ? ' failed' : entry.completed === true ? ' done' : ''}`)
+  }
+  if (entry.tokens !== undefined) parts.push(`${formatTokens(entry.tokens)} tok`)
+  if (entry.pending !== undefined) parts.push(`${entry.pending} queued`)
+  return parts.join(' · ')
 }
 
 /**
@@ -47,15 +175,20 @@ export function registerListAgents(ctx: Context): ToolDefinition {
     description:
       'List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. '
       + 'Shared capacity reports running/limit; do not spawn more agents when capacity is limited. '
-      + 'Rows carry names, descriptions, and status. A descendant\'s name is its path from the root, such as reviewer/checker. '
-      + 'You can message any other agent in the subagent tree. '
-      + 'running means it is working; inactive means no turn is executing; it does not indicate task completion, success, or failure. '
+      + 'Each row carries a name, a status, an optional description, and — for members loaded in this process — live '
+      + 'progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens '
+      + 'spent, and messages queued for its next step. A descendant\'s name is its path from the root, such as reviewer/checker. '
+      + 'running means it is working; inactive means no turn is executing; neither indicates task completion, success, or failure. '
+      + 'Rows without progress numbers are not loaded, so their progress is unknown rather than zero; reading it would restore '
+      + 'an idle conversation, which this call deliberately does not do. '
       + 'corrupt, unsupported, or unavailable means this row\'s own descendants could not be read; the row itself is '
-      + 'still a member you can message. '
-      + 'While you remain active, you will be notified when a direct child finishes; there is no need to keep checking its status. '
+      + 'still a member you can message. You can message any other agent in the subagent tree. '
+      + 'While you remain active, you will be notified when a direct child finishes, so do not poll for completion; call this '
+      + 'when you must decide what to do next and need to know who is still working, how long they have been at it, or whether '
+      + 'they are stuck. '
       + 'Use send_message to continue the conversation.',
     parameters: {},
-    // Catalog observations are read-only and release their Session handles.
+    // Reading projections is side-effect free and releases every Session handle.
     isConcurrencySafe: () => true,
     output: {
       schema: {
@@ -73,6 +206,12 @@ export function registerListAgents(ctx: Context): ToolDefinition {
                 name: { type: 'string', required: true },
                 status: { type: 'string', required: true, enum: ['running', 'inactive', 'corrupt', 'unsupported', 'unavailable'] },
                 description: { type: 'string' },
+                elapsedMs: { type: 'integer' },
+                turn: { type: 'integer' },
+                stepOpen: { type: 'boolean' },
+                tokens: { type: 'integer' },
+                pending: { type: 'integer' },
+                completed: { type: 'boolean' },
               },
             },
           },
@@ -82,8 +221,11 @@ export function registerListAgents(ctx: Context): ToolDefinition {
         type: 'text',
         text: [
           `Subagent capacity: running=${value.running}, limit=${value.limit}`,
-          ...value.agents.map(entry =>
-            `${entry.name} [${entry.status}]${entry.description === undefined ? '' : ` — ${entry.description}`}`),
+          ...value.agents.map((entry) => {
+            const activity = describeActivity(entry)
+            return `${entry.name} [${entry.status}]${activity === '' ? '' : ` ${activity}`}`
+              + `${entry.description === undefined ? '' : ` — ${entry.description}`}`
+          }),
         ].join('\n'),
       }],
     },
@@ -95,13 +237,20 @@ export function registerListAgents(ctx: Context): ToolDefinition {
       }
       const root = ctx.subagents.rootOf(parent)
       const entries = await ctx.subagents.listDescendants(root.id, exec.signal)
+      const rows = entries
+        .map(entry => project(ctx.agents, entry))
+        .filter(row => row !== undefined)
+      const now = Date.now()
+      const probed = await Promise.all(rows.map(async ({ id, row }) => ({
+        ...row,
+        ...await probeActivity(ctx, id, row.status === 'running', now, exec.signal),
+      })))
       return {
         ...ctx.subagents.capacityOf(parent),
         agents: [
+          // The caller is the root here: its own progress needs no reporting.
           { name: ROOT_AGENT_NAME, status: statusOf(ctx.agents, root.id), description: 'root agent' },
-          ...entries
-            .map(entry => project(ctx.agents, entry))
-            .filter(entry => entry !== undefined),
+          ...probed,
         ],
       }
     },

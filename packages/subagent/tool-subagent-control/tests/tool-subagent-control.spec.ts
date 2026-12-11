@@ -274,7 +274,9 @@ describe('dsh-tool-subagent-control', () => {
       expect(built.contexts.find(context => context.name === 'subagent:identity')?.text).toBe(
         'You are the root agent. Your name is "lead".\n\n'
         + 'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).\n'
-        + 'Use list_agents({}) to find your collaborator agents and their names.',
+        + 'Use list_agents({}) to find your collaborator agents and their names. '
+        + 'The same call reports live progress for loaded members: elapsed turn time, turn number, whether a step is '
+        + 'still running, tokens spent, and queued messages. Read it when you need to know who is still working or stuck.',
       )
     }
     expect(renderContextSnapshot(await ctx.systemPrompt.assemble({}))).not.toContain('To message other agents')
