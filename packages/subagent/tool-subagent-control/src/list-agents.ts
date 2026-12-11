@@ -41,6 +41,8 @@ interface ListAgentsEntry extends Partial<ListAgentsActivity> {
   readonly name: string
   readonly status: ListAgentsStatus
   readonly description?: string
+  /** Children this member admitted in this process; absent when it is not resident. */
+  readonly created?: number
 }
 
 /** Report turn activity without exposing whether the child is loaded. */
@@ -175,6 +177,11 @@ export function registerListAgents(ctx: Context): ToolDefinition {
     description:
       'List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. '
       + 'Shared capacity reports running/limit; do not spawn more agents when capacity is limited. '
+      + 'When a cumulative cap is configured, the report also carries your own budget: created counts every child you '
+      + 'admitted in this process — settled and failed ones stay counted, because settling returns no budget — and '
+      + 'totalLimit is the configured cap. A loaded member\'s row carries its own created count, so you can see how much '
+      + 'of a collaborator\'s budget is already spent. When created reaches totalLimit you cannot delegate again until '
+      + 'the process restarts; ask the user instead of retrying. '
       + 'Each row carries a name, a status, an optional description, and — for members loaded in this process — live '
       + 'progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens '
       + 'spent, and messages queued for its next step. A descendant\'s name is its path from the root, such as reviewer/checker. '
@@ -197,6 +204,10 @@ export function registerListAgents(ctx: Context): ToolDefinition {
         properties: {
           running: { type: 'integer', required: true },
           limit: { type: 'integer', required: true },
+          /** This caller's cumulative children; always present, even when no cap is configured. */
+          created: { type: 'integer', required: true },
+          /** Configured `maxTotalDescendants`; absent when the cap is unset. */
+          totalLimit: { type: 'integer' },
           agents: {
             type: 'array', required: true,
             items: {
@@ -212,22 +223,31 @@ export function registerListAgents(ctx: Context): ToolDefinition {
                 tokens: { type: 'integer' },
                 pending: { type: 'integer' },
                 completed: { type: 'boolean' },
+                created: { type: 'integer' },
               },
             },
           },
         },
       },
-      render: (_args, value) => [{
-        type: 'text',
-        text: [
-          `Subagent capacity: running=${value.running}, limit=${value.limit}`,
-          ...value.agents.map((entry) => {
-            const activity = describeActivity(entry)
-            return `${entry.name} [${entry.status}]${activity === '' ? '' : ` ${activity}`}`
-              + `${entry.description === undefined ? '' : ` — ${entry.description}`}`
-          }),
-        ].join('\n'),
-      }],
+      render: (_args, value) => {
+        // The cumulative line appears only when a cap is configured: without a
+        // cap the number carries no decision, and every other deployment would
+        // pay a line of noise on each status read.
+        const lines = [`Subagent capacity: running=${value.running}, limit=${value.limit}`]
+        if (value.totalLimit !== undefined) {
+          lines.push(`Subagent budget: created=${value.created}/${value.totalLimit}`
+            + ' (cumulative; settled and failed children stay counted, and settling frees no budget)')
+        }
+        for (const entry of value.agents) {
+          const activity = describeActivity(entry)
+          const budget = entry.created === undefined || value.totalLimit === undefined
+            ? ''
+            : ` · created ${entry.created}/${value.totalLimit}`
+          lines.push(`${entry.name} [${entry.status}]${activity === '' ? '' : ` ${activity}`}${budget}`
+            + `${entry.description === undefined ? '' : ` — ${entry.description}`}`)
+        }
+        return [{ type: 'text', text: lines.join('\n') }]
+      },
     },
     async execute(_args, exec) {
       const parent = exec.agent
@@ -241,12 +261,19 @@ export function registerListAgents(ctx: Context): ToolDefinition {
         .map(entry => project(ctx.agents, entry))
         .filter(row => row !== undefined)
       const now = Date.now()
-      const probed = await Promise.all(rows.map(async ({ id, row }) => ({
-        ...row,
-        ...await probeActivity(ctx, id, row.status === 'running', now, exec.signal),
-      })))
+      const probed = await Promise.all(rows.map(async ({ id, row }) => {
+        const agent = ctx.agents.get(id)
+        return {
+          ...row,
+          ...await probeActivity(ctx, id, row.status === 'running', now, exec.signal),
+          // A cold member never admitted children in this process, so omitting
+          // the count says "unknown" instead of a misleading zero.
+          ...agent === undefined ? {} : { created: ctx.subagents.budgetOf(agent).created },
+        }
+      }))
       return {
         ...ctx.subagents.capacityOf(parent),
+        ...ctx.subagents.budgetOf(parent),
         agents: [
           // The caller is the root here: its own progress needs no reporting.
           { name: ROOT_AGENT_NAME, status: statusOf(ctx.agents, root.id), description: 'root agent' },

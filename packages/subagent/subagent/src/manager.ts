@@ -43,7 +43,7 @@ import type {
   ContinuableCreateRequest, ContinuableCreateSpec, SubagentInterruptAuthority, SubagentCapacity,
   SubagentActivationSpec, SubagentActivation, SubagentMemberNames, SubagentStartRequest, SubagentRun,
   SubagentSendMessageOptions, SubagentResult, SubagentRunInfo, ResolvedSubagentStartRequest,
-  SubagentProgress,
+  SubagentProgress, SubagentBudget,
 } from './types.ts'
 import { attachStructuredRuntime } from './structured.ts'
 import type { StructuredAttachment } from './structured.ts'
@@ -1137,6 +1137,24 @@ export class SubagentManager {
     return {
       running: this.rootPools.get(this.rootOf(caller))?.size ?? 0,
       limit: this.maxActiveSubagents(),
+    }
+  }
+
+  /**
+   * Observe one creator's cumulative child budget.
+   *
+   * Deliberately a separate read from {@link capacityOf}: live slots free up on
+   * settlement, this count does not, and a caller planning its next delegation
+   * needs the non-returning number. The cap is re-read per call so a volatile
+   * config change shows up without rebuilding the manager.
+   * @param caller - exact live root or resident tree member.
+   * @returns children it admitted in this process and its configured cap, if any.
+   */
+  budgetOf(caller: Agent): SubagentBudget {
+    const totalLimit = this.maxTotalDescendants()
+    return {
+      created: this.createdChildren.get(caller.id) ?? 0,
+      ...totalLimit === undefined ? {} : { totalLimit },
     }
   }
 

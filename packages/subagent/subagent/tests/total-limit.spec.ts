@@ -101,6 +101,8 @@ describe('subagent cumulative admission limit', () => {
       const first = await live.ctx.subagents.startActivation({ ...startSpec(live.parent), maxChildren: 1 })
       await waitNoActivation(live.ctx, first.childId)
       expect(live.ctx.subagents.capacityOf(live.parent)).toEqual({ running: 0, limit: 8 })
+      // No cap is set, so the budget reports the count without a limit key.
+      expect(live.ctx.subagents.budgetOf(live.parent)).toEqual({ created: 1 })
       const second = await live.ctx.subagents.startActivation({ ...startSpec(live.parent), maxChildren: 1 })
       await waitNoActivation(live.ctx, second.childId)
     } finally {
@@ -114,6 +116,9 @@ describe('subagent cumulative admission limit', () => {
       const first = await total.ctx.subagents.startActivation({ ...startSpec(total.parent), maxChildren: 1 })
       await waitNoActivation(total.ctx, first.childId)
       expect(total.ctx.subagents.capacityOf(total.parent)).toEqual({ running: 0, limit: 8 })
+      // The observation side of the gate: one child admitted, cap one, and the
+      // settled child still counts — which is why the next create is refused.
+      expect(total.ctx.subagents.budgetOf(total.parent)).toEqual({ created: 1, totalLimit: 1 })
       await expect(total.ctx.subagents.startActivation({ ...startSpec(total.parent), maxChildren: 1 }))
         .rejects.toMatchObject({ code: 'TOTAL_LIMIT', parent: total.parent.id, current: 1, limit: 1 })
     } finally {

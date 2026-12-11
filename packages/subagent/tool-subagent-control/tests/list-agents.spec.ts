@@ -58,7 +58,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true })
 })
 
-async function setupWith(adapter: MockAdapter | GatedAdapter) {
+async function setupWith(adapter: MockAdapter | GatedAdapter, options: { maxTotalDescendants?: number } = {}) {
   const ctx = new Context()
   contexts.add(ctx)
   await mountAgentLoopTestDependencies(ctx)
@@ -68,7 +68,8 @@ async function setupWith(adapter: MockAdapter | GatedAdapter) {
   await ctx.plugin(TestSessionQuery)
   await ctx.plugin(AgentLoop, { agents: [] })
   await mountWorkingDirectoryFixture(ctx)
-  await ctx.plugin(SubagentRuntime)
+  await ctx.plugin(SubagentRuntime,
+    options.maxTotalDescendants === undefined ? {} : { maxTotalDescendants: options.maxTotalDescendants })
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(tool)
   ctx.llm.registerAdapter(['mock'], adapter)
@@ -123,7 +124,7 @@ describe('list_agents', () => {
     const result = await callTool(ctx, 'list_agents', {}, parent)
     expect(result.isError).toBe(false)
     expect(text(result)).toBe('Subagent capacity: running=0, limit=8\nlead [inactive] — root agent\nagent-1 [inactive] — workflow child')
-    expect(result.isError ? undefined : result.value).toEqual({ running: 0, limit: 8, agents: [
+    expect(result.isError ? undefined : result.value).toEqual({ running: 0, limit: 8, created: 1, agents: [
       { name: 'lead', status: 'inactive', description: 'root agent' },
       { name: 'agent-1', status: 'inactive', description: 'workflow child' },
     ] })
@@ -157,7 +158,7 @@ describe('list_agents', () => {
     try {
       const listed = await callTool(ctx, 'list_agents', {}, parent)
       expect(listed.isError ? undefined : listed.value).toEqual({
-        running: 1, limit: 8,
+        running: 1, limit: 8, created: 1,
         agents: [{ name: 'lead', status: 'inactive', description: 'root agent' }],
       })
     } finally {
@@ -482,5 +483,39 @@ describe('list_agents', () => {
 
     release.resolve(undefined)
     await waitNoActivation(ctx, running)
+  })
+
+  it('reports the cumulative budget only when a cap is configured', async () => {
+    const release = Promise.withResolvers<undefined>()
+    const adapter = new GatedAdapter([{ chunks: textResponse('alpha'), gate: release.promise }])
+    const { ctx, parent } = await setupWith(adapter, { maxTotalDescendants: 3 })
+    const live = (await ctx.subagents.startActivation({
+      delivery: 'caller', provider: 'spawn', label: 'live work',
+      prompt: [{ type: 'text', text: 'live work' }], parent, signal: testToolSignal,
+    })).childId
+    await vi.waitFor(() => { expect(adapter.requests).toHaveLength(1) })
+
+    const capped = await callTool(ctx, 'list_agents', {}, parent)
+    expect(capped.isError).toBe(false)
+    const value = capped.value as { running: number; created: number; totalLimit?: number }
+    expect(value).toMatchObject({ running: 1, created: 1, totalLimit: 3 })
+    expect(text(capped)).toContain('Subagent budget: created=1/3')
+    // A loaded member carries its own spent budget, which is how a coordinator
+    // sees how much room a collaborator has left before delegating to it.
+    expect(text(capped)).toContain('agent-1 [running] turn 1 (step running) · created 0/3')
+
+    release.resolve(undefined)
+    await waitNoActivation(ctx, live)
+    // Settling freed the live slot but not the budget: this asymmetry is the
+    // entire reason the cumulative cap exists, so the read must keep showing 1.
+    const afterSettle = await callTool(ctx, 'list_agents', {}, parent)
+    expect(afterSettle.value).toMatchObject({ running: 0, created: 1 })
+
+    // Without a cap the line stays out, so a cap-less deployment pays no noise.
+    const plain = await setupWith(new MockAdapter([]))
+    const uncapped = await callTool(plain.ctx, 'list_agents', {}, plain.parent)
+    expect(uncapped.value).toMatchObject({ created: 0 })
+    expect(uncapped.value).not.toHaveProperty('totalLimit')
+    expect(text(uncapped)).not.toContain('Subagent budget:')
   })
 })

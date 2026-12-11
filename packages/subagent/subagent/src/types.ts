@@ -22,6 +22,22 @@ export interface SubagentCapacity {
 }
 
 /**
+ * Cumulative delegation budget of one creator in this process.
+ *
+ * This is the observation side of `maxTotalDescendants`, and it is deliberately
+ * separate from {@link SubagentCapacity}: capacity counts live slots, so a
+ * settled child frees one, while this budget never returns. A creator that
+ * spends it cannot delegate again until the process restarts, which is exactly
+ * why a caller must be able to read how much it has left instead of guessing.
+ */
+export interface SubagentBudget {
+  /** Children this creator admitted since the process started; settled and failed ones stay counted. */
+  readonly created: number
+  /** Configured `maxTotalDescendants` for this creator; absent when the cap is unset. */
+  readonly totalLimit?: number
+}
+
+/**
  * Recorded when a settled child's result has no live recipient left: its direct
  * creator settled and every ancestor above it is gone too. Dropping such a
  * result silently would make a superseded conclusion unobservable, so the seam

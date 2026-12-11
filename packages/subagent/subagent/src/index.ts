@@ -56,6 +56,7 @@ import type {
 import type {
   SubagentCapabilities,
   SubagentCapacity,
+  SubagentBudget,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
@@ -90,6 +91,7 @@ export type {
   ContinuableCreateSpec,
   SubagentCapabilities,
   SubagentCapacity,
+  SubagentBudget,
   SubagentActivation,
   SubagentActivationSpec,
   SubagentInterruptAuthority,
@@ -335,6 +337,18 @@ export class SubagentRuntime extends TypertRemoteService {
    */
   capacityOf(caller: Agent): SubagentCapacity {
     return this.requireManager().capacityOf(caller)
+  }
+
+  /**
+   * Observe one creator's cumulative child budget.
+   *
+   * Separate from {@link capacityOf} because the two numbers behave differently:
+   * live slots come back when a child settles, whereas this count never does.
+   * @param caller - exact live root or resident tree member.
+   * @returns children it admitted in this process and its configured cap, if any.
+   */
+  budgetOf(caller: Agent): SubagentBudget {
+    return this.requireManager().budgetOf(caller)
   }
 
   /**
