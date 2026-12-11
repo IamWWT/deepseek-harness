@@ -8,7 +8,7 @@ import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
 import { panelElementId, toggleElementId } from './element-ids.ts'
 import { ENVIRONMENT_SECTION_ID } from './sections.ts'
 import type { SessionPanelPresentation, SessionPanelProps, SessionPanelSectionOwnerProps } from './slots.ts'
-import { presentationOf } from './visibility.ts'
+import { presentationOf, shownIn } from './visibility.ts'
 import css from './SessionPanel.module.css'
 
 /**
@@ -217,7 +217,7 @@ function useSectionReorder(moveSection: (id: string, target: string, placement: 
  * gutter and makes the probe 1px wide while the panel has room to dock: that
  * gutter holds it, or the transcript can move aside to leave it. The plugin
  * observes the probe, so the panel renders again only when the docking
- * decision flips. While the docking preference is on, the probe carries the
+ * decision flips. While the Session shows its panel, the probe carries the
  * mark that has the Conversation body keep the panel's room free. A press
  * that shows or hides the panel plays its entrance or exit, and the probe
  * then carries the mark that has the Conversation body move the transcript
@@ -237,7 +237,8 @@ export function SessionPanel({
   const [probeRef] = useState(() => createProbeRef(sessionId, probe))
   const fits = useProbes(probes => probes.get(probe) === true)
   const presentation = useVisibility(visibility => presentationOf(fits, visibility, sessionId))
-  const docks = useVisibility(visibility => visibility.pinned)
+  // 本会话要显示时，探针才替它占住停靠空间（别的会话收起不影响这里）。
+  const docks = useVisibility(visibility => shownIn(visibility, sessionId))
   const sections = useSections(entries => entries)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const panel = useRef<HTMLElement>(null)

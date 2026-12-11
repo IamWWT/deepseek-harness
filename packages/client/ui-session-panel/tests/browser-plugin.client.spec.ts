@@ -80,20 +80,16 @@ describe('ui-session-panel browser half', () => {
     attach({} as HTMLElement)
     expect(panel.hooks.probes.getSnapshot().get('main')).toBe(false)
     expect(toggle.hooks.dockable.getSnapshot().get(SID)).toBe(false)
-    // 偏好开局为显示：第一次点击就是收起，再点只为这个会话开浮层。
+    // 默认显示：第一次点击把**本会话**记成收起，再点恢复。
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([SID]), overlay: null })
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: SID })
-    panel.closeOverlay(SID)
-    expect(panel.hooks.visibility.getSnapshot().overlay).toBeNull()
-    toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: SID })
-    // Disposing the plugin withdraws the probe and stops the open overlay from following the room to dock.
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
+    // Disposing the plugin withdraws the probe.
     await fiber.dispose()
     expect(toggle.hooks.dockable.getSnapshot().has(SID)).toBe(false)
     attach(null)
-    expect(panel.hooks.visibility.getSnapshot().overlay).toBe(SID)
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
   })
 
   it('projects the section roster in the active locale and keeps it stable between changes', async () => {

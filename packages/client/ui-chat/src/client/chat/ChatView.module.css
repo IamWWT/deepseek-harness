@@ -380,8 +380,11 @@
 /* The aside layer: zero height at the frame's top, sticky in a shared
    scrollport so its occupant stays put while the transcript scrolls and
    inherits the scrollport's --dsh-composer-height and
-   --dsh-conversation-viewport-height. Above the turn rail (7) and the
-   back-to-bottom control (8). It publishes the end gutter, the inline space
+   --dsh-conversation-viewport-height. Above the turn rail (7), the
+   back-to-bottom control (8), and the composer seat (9): the docked Session
+   panel now reaches the floor beside the composer, so its full-width band
+   must not paint over the panel's lower rows. Menus the composer opens
+   portal above both. It publishes the end gutter, the inline space
    between the transcript column and the frame's end edge, for the
    occupant's inline sizes: the percentage resolves against the layer in an
    element whose containing block is the layer, as it does in the
@@ -396,7 +399,7 @@
   top: 0;
   right: 0;
   left: 0;
-  z-index: 9;
+  z-index: 10;
   height: 0;
   margin-inline-end: calc(-1 * var(--dsh-chat-end-inset, 0px));
   transition: margin-inline-end var(--dsh-chat-end-reserve-transition, 0s);

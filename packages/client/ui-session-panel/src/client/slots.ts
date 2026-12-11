@@ -136,8 +136,10 @@ export interface SessionPanelSectionEntry {
 
 /** Panel visibility shared by the toggle and the panel. */
 export interface SessionPanelVisibility {
-  /** Whether the panel docks while it has room, in the gutter or where the transcript moves aside for it; persisted across reloads. */
-  readonly pinned: boolean
+  /** Whether a Session shows the panel unless its reader collapsed it; the configured `defaultExpanded`. */
+  readonly expanded: boolean
+  /** Sessions whose reader asked for the opposite of {@link expanded}; the rest follow the default. */
+  readonly toggled: ReadonlySet<SessionId>
   /** Session whose overlay is open, or null. */
   readonly overlay: SessionId | null
 }
@@ -164,9 +166,9 @@ export interface SessionPanelToggleInjected {
     readonly dockable: ObservableSnapshot<SessionPanelDockable>
   }
   /**
-   * Show or hide the panel. A panel that shows hides, whether it shows for the
-   * docking preference or as this Session's overlay; a hidden panel shows
-   * again — docked where its gutter has room, as an overlay where it has none.
+   * Show or hide the panel, affecting only this Session: others keep their
+   * own state. A hidden panel shows again — docked where its gutter has room,
+   * as an overlay where it has none.
    * No effect while no Chat View shows the Session.
    * @param sessionId - Session whose header holds the toggle.
    */
@@ -195,9 +197,10 @@ export interface SessionPanelInjected {
    */
   readonly createProbeRef: (sessionId: SessionId, probe: string) => (element: HTMLElement | null) => void
   /**
-   * Close the Session's panel: its overlay when it shows as one, otherwise the
-   * docking preference that keeps the panel up without room to dock.
-   * @param sessionId - Session whose panel closes; another Session's overlay stays.
+   * Close the Session's panel only while it shows as an overlay; a docked
+   * panel stays, so a surface opened from it leaves the panel for the next
+   * visit. No effect while the Session is already collapsed.
+   * @param sessionId - Session whose panel closes; another Session's panel stays.
    */
   readonly closeOverlay: (sessionId: SessionId) => void
   /**

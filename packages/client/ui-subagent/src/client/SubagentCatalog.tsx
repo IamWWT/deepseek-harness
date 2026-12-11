@@ -39,7 +39,7 @@ interface CatalogRowsProps {
   catalog: SubagentCatalogSnapshot
   catalogs: Catalogs
   summaries: Readonly<Record<SessionId, SessionSummary>>
-  expanded: ReadonlySet<SessionId>
+  collapsed: ReadonlySet<SessionId>
   level: number
   openChild: (address: SubagentAddress) => void
   openChildAside: (address: SubagentAddress) => void
@@ -217,9 +217,9 @@ function catalogProgress(entries: SubagentCatalogSnapshot['entries'], summaries:
   ].join('\u2002·\u2002')
 }
 
-/** Render one catalog level and recurse only through explicitly expanded rows. */
+/** Render one catalog level and recurse into every row the reader has not collapsed. */
 function CatalogRows({
-  parentSessionId, currentSessionId, catalog, catalogs, summaries, expanded, level,
+  parentSessionId, currentSessionId, catalog, catalogs, summaries, collapsed, level,
   openChild, openChildAside, refreshProjection, toggleBranch, closeCatalog, panelDetails, t,
 }: CatalogRowsProps & { t: TranslateNS<typeof NS> }) {
   const dense = panelDetails !== undefined
@@ -260,7 +260,8 @@ function CatalogRows({
         const requiresOpening = summaries[entry.id]?.formatStatus === 'migration-required'
           || childCatalog?.state === 'migration-required'
         const canExpand = canExpandCatalog(entry, catalogs, summaries)
-        const isExpanded = canExpand && expanded.has(entry.id)
+        // 下游：默认全展开，只有读者点过的分支才在 collapsed 里。
+        const isExpanded = canExpand && !collapsed.has(entry.id)
         const summary = summaries[entry.id]
         const description = entry.label || summary?.title
         const name = entryName(entry)
@@ -429,7 +430,7 @@ function CatalogRows({
                   catalog={childCatalog}
                   catalogs={catalogs}
                   summaries={summaries}
-                  expanded={expanded}
+                  collapsed={collapsed}
                   level={level + 1}
                   openChild={openChild}
                   openChildAside={openChildAside}
@@ -539,30 +540,62 @@ export function CatalogTree({
   rootSessionId, currentSessionId, catalog, catalogs, summaries,
   openChild, openChildAside, prepareLevel, onOpened, focusFirst = false, panelDetails, t,
 }: CatalogTreeProps) {
-  const [expanded, setExpanded] = useState<ReadonlySet<SessionId>>(() => new Set())
+  // 下游（2026-12-11）：默认**全展开**。这里记的是「被读者收起的分支」，
+  // 空集合 = 每一层都展开；切会话/重开面板也保持全展开。
+  const [collapsed, setCollapsed] = useState<ReadonlySet<SessionId>>(() => new Set())
   const treeRef = useRef<HTMLDivElement>(null)
+  const prepared = useRef<ReadonlySet<SessionId>>(new Set())
   useEffect(() => {
     // Effects run after commit, when the tree element is attached.
     if (focusFirst) treeItems(treeRef.current as HTMLDivElement)[0]?.focus()
   }, [focusFirst])
 
+  /**
+   * 逐层补齐：目录是懒读的（`prepareCatalog` 一次多读一层），所以孙辈只有先读过
+   * 子会话的目录才会出现。默认展开就必须把「还展开着的每一层」都读下来，
+   * 否则界面上只会看到第一层子智能体。读过一次记在 prepared 里，不会重复打接口。
+   */
+  useEffect(() => {
+    const visit = (level: SubagentCatalogSnapshot): void => {
+      for (const entry of level.entries) {
+        if (entry.mode === 'external' || collapsed.has(entry.id)) continue
+        const child = catalogs[entry.id]
+        if (child === undefined || child.state === 'idle' || child.state === 'loading') {
+          if (prepared.current.has(entry.id)) continue
+          prepared.current = new Set(prepared.current).add(entry.id)
+          prepareLevel(entry.id)
+          continue
+        }
+        if (child.state === 'ready') visit(child)
+      }
+    }
+    visit(catalog)
+  })
+
+  /** 收起一个分支时连同它已读到的后辈一起收起（再展开时不会又全崩出来）。 */
   const closeBranch = (root: SessionId): void => {
-    const closing = new Set<SessionId>()
+    const closing = new Set<SessionId>([root])
     const visit = (parentSessionId: SessionId): void => {
-      if (closing.has(parentSessionId) || !expanded.has(parentSessionId)) return
-      closing.add(parentSessionId)
-      for (const entry of catalogs[parentSessionId]?.entries ?? []) visit(entry.id)
+      for (const entry of catalogs[parentSessionId]?.entries ?? []) {
+        if (closing.has(entry.id)) continue
+        closing.add(entry.id)
+        visit(entry.id)
+      }
     }
     visit(root)
-    setExpanded(current => new Set([...current].filter(id => !closing.has(id))))
+    setCollapsed(current => new Set([...current, ...closing]))
   }
 
   const toggleBranch = (childSessionId: SessionId): void => {
-    if (expanded.has(childSessionId)) {
+    if (!collapsed.has(childSessionId)) {
       closeBranch(childSessionId)
       return
     }
-    setExpanded(current => new Set(current).add(childSessionId))
+    setCollapsed((current) => {
+      const next = new Set(current)
+      next.delete(childSessionId)
+      return next
+    })
     prepareLevel(childSessionId)
   }
 
@@ -587,7 +620,7 @@ export function CatalogTree({
         catalog={catalog}
         catalogs={catalogs}
         summaries={summaries}
-        expanded={expanded}
+        collapsed={collapsed}
         level={1}
         openChild={openChild}
         openChildAside={openChildAside}

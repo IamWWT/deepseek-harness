@@ -20,6 +20,8 @@ describe('Chat aside layer', () => {
   it('spans the frame at zero height and passes pointer events through', () => {
     expect(declarationsOf('.asideSlot')).toEqual(expect.arrayContaining([
       'position: absolute', 'right: 0', 'left: 0', 'height: 0', 'pointer-events: none',
+      // The docked Session panel reaches the floor past the composer seat's band.
+      'z-index: 10',
     ]))
   })
 

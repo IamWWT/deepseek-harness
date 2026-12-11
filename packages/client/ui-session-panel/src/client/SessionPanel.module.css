@@ -42,7 +42,7 @@
   --dsh-session-panel-reserve-room: initial;
 }
 
-/* While the docking preference is on, the dock probe carries a mark, and
+/* While the Session shows its panel, the dock probe carries a mark, and
    the panel asks the Conversation body to keep the gutter that docks it:
    the three metrics above, 348px. Where the gutter is narrower, the body
    moves the transcript and the composer into the start gutter for it
@@ -62,8 +62,10 @@
     calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge)),
     360px
   );
-  /* Stops above the composer stack, whose seat fades and takes presses across the body's full width. */
-  max-height: calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px);
+  /* 下游（2026-12-11）：停靠面板拉满整段浏览器高度——从标题下方 12px 到滚动
+     视口底部留 8px，而非只包住内容、也不为输入框区提前收口。其余会话的面板
+     在右边，输入框在中间列，两者不重叠。 */
+  height: max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - 20px));
   overflow-y: auto;
   overscroll-behavior: contain;
   /* The bar has a place of its own: the content keeps its width whether or not
@@ -111,6 +113,9 @@
    the transcript, and takes the prominent elevation. */
 .panel[data-session-panel='overlay'] {
   width: min(280px, calc(100% - 2 * var(--panel-edge)));
+  /* 浮层压在正文与输入框上方，所以仍止于输入框上沿，不挡发送。 */
+  height: auto;
+  max-height: calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px);
   box-shadow: var(--dsw-elevation-prominent);
 }
 
