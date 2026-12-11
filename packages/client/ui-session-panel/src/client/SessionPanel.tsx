@@ -230,7 +230,7 @@ function useSectionReorder(moveSection: (id: string, target: string, placement: 
  * @returns the dock probe and, unless hidden, the panel.
  */
 export function SessionPanel({
-  sessionId, useVisibility, useSections, useProbes, createProbeRef, closeOverlay, moveSection, renderSlot, useMediaQuery, t,
+  sessionId, useVisibility, useSections, useProbes, createProbeRef, closeOverlay, toggle, moveSection, renderSlot, useMediaQuery, t,
 }: SessionPanelProps): ReactNode {
   const probe = useId()
   // One ref lifecycle for this mounted panel: the entry remounts with its Session, so the Session is fixed.
@@ -241,7 +241,13 @@ export function SessionPanel({
   const sections = useSections(entries => entries)
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const panel = useRef<HTMLElement>(null)
-  const dismissOverlay = useCallback(() => { closeOverlay(sessionId) }, [closeOverlay, sessionId])
+  // `pinned` 且 gutter 没空间时，presentationOf 给出的是浮层，但并没有真的 overlay 打开
+  // （`visibility.overlay` 仍是 null）。此时「关闭」要收掉停靠偏好，否则面板关不掉。
+  const overlayOpen = useVisibility(visibility => visibility.overlay === sessionId)
+  const dismissOverlay = useCallback(() => {
+    if (overlayOpen) closeOverlay(sessionId)
+    else toggle(sessionId)
+  }, [overlayOpen, closeOverlay, toggle, sessionId])
   const [motion, setMotion] = useState<PanelMotion>({ presentation, fits })
   if (motion.presentation !== presentation || motion.fits !== fits) setMotion(motionAfter(motion, presentation, fits, reducedMotion))
   const rendered = presentation === 'hidden' && motion.leaving !== undefined ? motion.leaving : presentation

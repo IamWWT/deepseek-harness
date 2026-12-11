@@ -71,11 +71,11 @@ describe('presentationOf', () => {
     [true, true, A, 'docked'],
     [true, false, null, 'hidden'],
     [true, false, A, 'hidden'],
-    [false, true, null, 'hidden'],
+    [false, true, null, 'overlay'],
     [false, false, null, 'hidden'],
     [false, true, A, 'overlay'],
     [false, false, A, 'overlay'],
-    [false, true, B, 'hidden'],
+    [false, true, B, 'overlay'],
   ] as const)('fits=%s pinned=%s overlay=%s shows %s', (fits, pinned, overlay, expected) => {
     expect(presentationOf(fits, { pinned, overlay }, A)).toBe(expected)
   })
@@ -182,8 +182,8 @@ describe('SessionPanelState visibility', () => {
     expect(state.visibility.getSnapshot().overlay).toBeNull()
     state.toggle(A)
     expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
-    expect(localStorage.getItem(PINNED_STORAGE_KEY)).toBe('false')
-    expect(new SessionPanelState().visibility.getSnapshot().pinned).toBe(false)
+    // 2026-12-11（下游）：不再持久化「关掉」，新实例默认展开。
+    expect(new SessionPanelState().visibility.getSnapshot().pinned).toBe(true)
     state.toggle(A)
     expect(state.visibility.getSnapshot().pinned).toBe(true)
   })
@@ -209,8 +209,8 @@ describe('SessionPanelState visibility', () => {
     expect(state.visibility.getSnapshot()).toBe(before)
   })
 
-  it('treats a stored value other than false as the default', () => {
-    localStorage.setItem(PINNED_STORAGE_KEY, '"yes"')
+  it('ignores a stored collapse preference: the default is expanded', () => {
+    localStorage.setItem(PINNED_STORAGE_KEY, 'false')
     expect(newState().state.visibility.getSnapshot().pinned).toBe(true)
   })
 
@@ -236,7 +236,7 @@ describe('SessionPanelState visibility', () => {
     a.resize(1)
     expect(state.visibility.getSnapshot()).toEqual({ pinned: true, overlay: null })
     a.resize(0)
-    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
+    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('overlay')
   })
 
   it('closes an overlay once no Chat View shows its Session, so returning to it shows no overlay', () => {
@@ -245,7 +245,8 @@ describe('SessionPanelState visibility', () => {
     a.detach()
     expect(state.visibility.getSnapshot().overlay).toBeNull()
     probeOf(state, A)
-    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
+    // 浮层不会自己回来；2026-12-11 起 pinned 会常显，故按「偏好为隐藏」这一档验证。
+    expect(presentationOf(false, { ...state.visibility.getSnapshot(), pinned: false }, A)).toBe('hidden')
   })
 
   it('follows only the open overlay, and nothing after dispose', () => {

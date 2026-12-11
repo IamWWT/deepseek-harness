@@ -89,6 +89,7 @@ export function apply(ctx: ClientContext): void {
       hooks: { visibility: state.visibility, sections, probes: state.probes },
       createProbeRef: (sessionId, probe) => state.createProbeRef(sessionId, probe),
       closeOverlay: (sessionId) => { state.closeOverlay(sessionId) },
+      toggle: (sessionId) => { state.toggle(sessionId) },
       moveSection: (id, target, placement) => { sections.move(id, target, placement) },
     }),
   }, SessionPanel))

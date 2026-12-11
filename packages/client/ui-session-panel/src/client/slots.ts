@@ -199,6 +199,14 @@ export interface SessionPanelInjected {
    */
   readonly closeOverlay: (sessionId: SessionId) => void
   /**
+   * Flip one Session's panel preference, the same action its header toggle takes.
+   * The panel needs it when the preference is `pinned` and the gutter has no room:
+   * that state shows an overlay without any overlay being open, so "dismiss" must
+   * collapse the preference instead of closing a non-existent overlay.
+   * @param sessionId - Session whose panel preference flips.
+   */
+  readonly toggle: (sessionId: SessionId) => void
+  /**
    * Move a section beside another in every Session's panel; the order
    * persists across reloads. Environment does not move, and a section always
    * lands after it.

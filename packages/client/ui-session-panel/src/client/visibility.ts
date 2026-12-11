@@ -19,7 +19,11 @@ const NO_PROBES: SessionPanelProbes = new Map()
 export function presentationOf(
   fits: boolean, visibility: SessionPanelVisibility, sessionId: SessionId,
 ): SessionPanelPresentation | 'hidden' {
-  if (fits) return visibility.pinned ? 'docked' : 'hidden'
+  // 2026-12-11（下游）：停靠偏好优先于空间。偏好是「显示」时，gutter 放不下就改成浮层，
+  // 而不是整块消失——否则右栏一收起（或切到还没展开右栏的会话），用户以为一直跟着自己的
+  // 会话面板就没了。偏好为「隐藏」时维持原行为：有空间也不显示，只有显式打开的浮层才显示。
+  if (visibility.pinned) return fits ? 'docked' : 'overlay'
+  if (fits) return 'hidden'
   return visibility.overlay === sessionId ? 'overlay' : 'hidden'
 }
 
@@ -36,7 +40,9 @@ export function presentationOf(
  */
 export class SessionPanelState {
   // A stored value other than `false` keeps the default: the panel docks.
-  private readonly pinned = createSnapshotStore<unknown>(true, { persist: { name: PINNED_STORAGE_KEY } })
+  // 2026-12-11（下游）：不再持久化「关掉」这个状态——默认在每个会话都展开。
+  // 用户关掉只在当前页面生效，刷新或切会话后恢复展开（需求方明确要求「都应该默认全部展开」）。
+  private readonly pinned = createSnapshotStore<unknown>(true)
   private readonly overlay = createSnapshotStore<SessionId | null>(null)
   private readonly room = createSnapshotStore<SessionPanelDockable>(NO_SESSIONS)
   private readonly fits = createSnapshotStore<SessionPanelProbes>(NO_PROBES)
