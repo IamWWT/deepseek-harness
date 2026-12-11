@@ -2576,7 +2576,7 @@ Send a message to an agent. A working agent receives it at its next step; an idl
   "properties": {
     "agent": {
       "type": "string",
-      "description": "The name of another agent in your subagent tree, as shown by list_agents."
+      "description": "The name of another agent in your subagent tree, as shown by list_agents; "parent" is reserved for your direct creator and "lead" for the root."
     },
     "message": {
       "type": "string",

@@ -64,7 +64,7 @@ afterEach(async () => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 })
 
-async function setupWith(adapter: MockAdapter | GatedAdapter, park = true) {
+async function setupWith(adapter: MockAdapter | GatedAdapter, park = true, controlConfig: tool.Config = {}) {
   const ctx = new Context()
   contexts.push(ctx)
   await mountAgentLoopTestDependencies(ctx)
@@ -77,7 +77,7 @@ async function setupWith(adapter: MockAdapter | GatedAdapter, park = true) {
   await ctx.plugin(SubagentRuntime)
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   await ctx.plugin(SubagentFork, { providerName: 'fork' })
-  const controlFiber = await ctx.plugin(tool)
+  const controlFiber = await ctx.plugin(tool, controlConfig)
   ctx.llm.registerAdapter(['mock'], adapter)
   const parent = await ctx.agentLoop.create(brandString<SessionId>('parent'), { provider: 'mock', model: 'mock' })
   if (park) parkParent(ctx, parent)
@@ -128,7 +128,8 @@ describe('dsh-tool-subagent-control', () => {
     expect(schemas[0]!.description).not.toContain('job id')
     expect(schemas[0]!.description).toContain('receives it at its next step')
     expect(props.agent).toMatchObject({
-      description: 'The name of another agent in your subagent tree, as shown by list_agents.',
+      description: 'The name of another agent in your subagent tree, as shown by list_agents; "parent" is reserved for your '
+        + 'direct creator and "lead" for the root.',
     })
   })
 
@@ -529,9 +530,28 @@ describe('dsh-tool-subagent-control', () => {
   })
 
   it('defaults interruption on and rejects non-boolean configuration', () => {
-    expect(tool.Config({})).toEqual({ interrupt: true })
-    expect(tool.Config({ interrupt: false })).toEqual({ interrupt: false })
+    // The default is the coordinator kit: every tool, full tree reach. Narrowing
+    // is opt-in, so an existing preset that says nothing keeps working.
+    expect(tool.Config({})).toEqual({
+      interrupt: true,
+      tools: ['list_agents', 'send_message', 'wait_agent', 'interrupt_agent'],
+      reportScope: 'tree',
+    })
+    expect(tool.Config({ interrupt: false })).toMatchObject({ interrupt: false })
+    expect(tool.Config({ tools: ['send_message'], reportScope: 'parent' })).toMatchObject({
+      tools: ['send_message'], reportScope: 'parent',
+    })
     expect(() => tool.Config({ interrupt: 'false' } as never)).toThrow()
+    expect(() => tool.Config({ reportScope: 'everyone' } as never)).toThrow()
+  })
+
+  it('registers only the configured tools so a worker gets reporting without the coordinator kit', async () => {
+    const { ctx } = await setupWith(new MockAdapter([]), true, { tools: ['send_message'], reportScope: 'parent' })
+    const names = ctx.tools.getAll().map(schema => schema.name)
+    expect(names).toContain('send_message')
+    for (const absent of ['list_agents', 'wait_agent', 'interrupt_agent']) {
+      expect(names).not.toContain(absent)
+    }
   })
 
   it('has the namespace-plugin export shape (no stray default)', () => {

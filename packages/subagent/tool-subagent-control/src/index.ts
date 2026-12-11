@@ -5,6 +5,12 @@
  * service — and they live apart from the provider-bound
  * `@deepseek-ai/dsh-tool-subagent` instances so multiple delegation tools share
  * one control API.
+ *
+ * A member's messaging reach is configurable. `reportScope: parent` admits only
+ * the direct creator, which is what a worker needs to report upward without
+ * gaining the ability to skip a layer; `tree` keeps the coordinator's full
+ * reach. The tool list is configurable too, so a worker can be given
+ * `send_message` alone instead of the whole coordinator kit.
  * @module @deepseek-ai/dsh-tool-subagent-control
  */
 
@@ -12,24 +18,45 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ContentBlock } from '@deepseek-ai/dsh-llm'
-import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
+import { ROOT_AGENT_NAME, SubagentError } from '@deepseek-ai/dsh-subagent'
 import type {} from '@deepseek-ai/dsh-system-prompt'
 import type {} from '@deepseek-ai/dsh-agent-team'
 import { registerListAgents } from './list-agents.ts'
 import { registerWaitAgent } from './wait-agent.ts'
+import { reportAlias, reportScopeViolation } from './report-scope.ts'
+import type { ReportScope } from './report-scope.ts'
 
 export const name = 'tool-subagent-control'
 export const inject = ['tools', 'subagents', 'agents', 'systemPrompt']
+
+/** One optional tool this plugin can register. */
+export type ControlTool = 'list_agents' | 'send_message' | 'wait_agent' | 'interrupt_agent'
+
+/** Every control tool, which is what a coordinator gets by default. */
+export const ALL_CONTROL_TOOLS: readonly ControlTool[] = ['list_agents', 'send_message', 'wait_agent', 'interrupt_agent']
 
 /** Optional subagent control tools. */
 export interface Config {
   /** Register `interrupt_agent`. Defaults to true; false leaves the service API available. */
   interrupt?: boolean
+  /**
+   * Tools to register. Defaults to every control tool; a worker that only
+   * reports upward sets `['send_message']`.
+   */
+  tools?: ControlTool[]
+  /**
+   * Who `send_message` may address. `tree` (the default) admits any member,
+   * which coordinators need to steer the whole tree; `parent` admits only the
+   * direct creator, which is how a worker reports one layer at a time.
+   */
+  reportScope?: ReportScope
 }
 
 /** Loader schema for optional subagent control tools. */
 export const Config: z<Config> = z.object({
   interrupt: z.boolean().default(true),
+  tools: z.array(z.union(ALL_CONTROL_TOOLS.map(tool => z.const(tool)))).default([...ALL_CONTROL_TOOLS]),
+  reportScope: z.union([z.const('parent'), z.const('tree')]).default('tree'),
 })
 
 /**
@@ -39,50 +66,14 @@ export const Config: z<Config> = z.object({
  */
 export function apply(ctx: Context, config: Config = {}): void {
   const interrupt = config.interrupt !== false
-  registerListAgents(ctx)
-  registerWaitAgent(ctx)
-  const sendMessage = defineTool({
-    name: 'send_message',
-    description:
-      'Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. '
-      + 'Returns delivery confirmation.',
-    parameters: {
-      agent: {
-        type: 'string',
-        required: true,
-        description: 'The name of another agent in your subagent tree, as shown by list_agents.',
-      },
-      message: {
-        type: 'string',
-        required: true,
-        description: 'The message to deliver to the agent.',
-      },
-    },
-    output: {
-      schema: {
-        type: 'object',
-        additionalProperties: false,
-        properties: {
-          messageId: { type: 'string', required: true },
-        },
-      },
-      render: (args, _value) => [{
-        type: 'text',
-        text: `message delivered to agent ${args.agent}`,
-      }],
-    },
-    async execute(args, exec) {
-      const sender = exec.agent
-      if (!sender) {
-        throw new ToolContextUnavailableError('send_message requires a calling agent (exec.agent was undefined)')
-      }
-      const message: ContentBlock[] = [{ type: 'text', text: args.message }]
-      const targetId = await ctx.subagents.resolveName(sender, args.agent, exec.signal)
-      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, { signal: exec.signal })
-      return { messageId }
-    },
-  })
-  ctx.tools.register(sendMessage)
+  // Only an explicit `parent` narrows the reach; anything else keeps the
+  // coordinator default, so a malformed config cannot silently widen nothing.
+  const scope: ReportScope = config.reportScope === 'parent' ? 'parent' : 'tree'
+  const enabled = new Set<string>(config.tools ?? ALL_CONTROL_TOOLS)
+  if (enabled.has('list_agents')) registerListAgents(ctx)
+  if (enabled.has('wait_agent')) registerWaitAgent(ctx)
+  if (enabled.has('send_message')) registerSendMessage(ctx, scope)
+
   ctx.systemPrompt.context({
     name: 'subagent:identity',
     order: ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
@@ -97,16 +88,25 @@ export function apply(ctx: Context, config: Config = {}): void {
           : `You are a subagent delegated by agent ${JSON.stringify(names.parent)}.\n`
             + `Your name is ${JSON.stringify(names.self)}.\n`
             + `The root agent of your collaboration tree is ${JSON.stringify(ROOT_AGENT_NAME)}.`
-        const guidance = ['To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).']
-        // Team mode coordinates results through shared tasks, so only plain delegation asks for a report.
-        if (names.parent !== undefined && ctx.get('agentTeams')?.isEnabled(agent) !== true) {
-          guidance.push('When you finish, use send_message to send a self-contained result to the agent that delegated you. '
-            + 'Message any agent as soon as a finding changes what it should do next; sending a message does not end your turn.')
+        const guidance: string[] = []
+        if (enabled.has('send_message')) {
+          guidance.push(scope === 'parent'
+            ? ('You may message only the agent that delegated you: '
+              + 'send_message({ agent: "parent", message: "..." }). Reports travel one layer at a time; '
+              + 'the layer above forwards what the layer above it needs.')
+            : 'To message other agents, use send_message({ agent: "<agent-name>", message: "..." }).')
         }
-        guidance.push('Use list_agents({}) to find your collaborator agents and their names. '
-          + 'The same call reports live progress for loaded members: elapsed turn time, turn number, whether a step is '
-          + 'still running, tokens spent, and queued messages. Read it when you need to know who is still working or stuck.')
-        identity += '\n\n' + guidance.join('\n')
+        // Team mode coordinates results through shared tasks, so only plain delegation asks for a report.
+        if (enabled.has('send_message') && names.parent !== undefined && ctx.get('agentTeams')?.isEnabled(agent) !== true) {
+          guidance.push('When you finish, use send_message to send a self-contained result to the agent that delegated you. '
+            + 'Message it as soon as a finding changes what it should do next; sending a message does not end your turn.')
+        }
+        if (enabled.has('list_agents')) {
+          guidance.push('Use list_agents({}) to find your collaborator agents and their names. '
+            + 'The same call reports live progress for loaded members: elapsed turn time, turn number, whether a step is '
+            + 'still running, tokens spent, and queued messages. Read it when you need to know who is still working or stuck.')
+        }
+        identity += guidance.length === 0 ? '' : '\n\n' + guidance.join('\n')
         return identity
       } catch (error: unknown) {
         const rootUnavailable = typeof error === 'object' && error !== null
@@ -118,7 +118,7 @@ export function apply(ctx: Context, config: Config = {}): void {
       }
     },
   })
-  if (!interrupt) return
+  if (!interrupt || !enabled.has('interrupt_agent')) return
   ctx.tools.register(defineTool({
     name: 'interrupt_agent',
     description:
@@ -156,6 +156,77 @@ export function apply(ctx: Context, config: Config = {}): void {
       // recorded lineage; the tool adds no authority of its own.
       ctx.subagents.interrupt(targetId, { kind: 'ancestor', agent: caller })
       return { accepted: true }
+    },
+  }))
+}
+
+/**
+ * Register `send_message` under a fixed reporting reach.
+ * @param ctx - context carrying the subagent service.
+ * @param scope - `parent` admits the direct creator only; `tree` admits any member.
+ */
+function registerSendMessage(ctx: Context, scope: ReportScope): void {
+  ctx.tools.register(defineTool({
+    name: 'send_message',
+    description:
+      'Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. '
+      + 'Returns delivery confirmation.'
+      + (scope === 'parent' ? ' Your reach is your direct creator only: use the reserved name "parent".' : ''),
+    parameters: {
+      agent: {
+        type: 'string',
+        required: true,
+        description: scope === 'parent'
+          ? 'Reserved name "parent", which resolves to the agent that delegated you. Any other name is refused.'
+          : 'The name of another agent in your subagent tree, as shown by list_agents; "parent" is reserved for your '
+            + 'direct creator and "lead" for the root.',
+      },
+      message: {
+        type: 'string',
+        required: true,
+        description: 'The message to deliver to the agent.',
+      },
+    },
+    output: {
+      schema: {
+        type: 'object',
+        additionalProperties: false,
+        properties: {
+          messageId: { type: 'string', required: true },
+        },
+      },
+      render: (args, _value) => [{
+        type: 'text',
+        text: `message delivered to agent ${args.agent}`,
+      }],
+    },
+    async execute(args, exec) {
+      const sender = exec.agent
+      if (!sender) {
+        throw new ToolContextUnavailableError('send_message requires a calling agent (exec.agent was undefined)')
+      }
+      const names = ctx.subagents.namesOf(sender)
+      const requested = reportAlias(names.parent, args.agent)
+      if (requested === undefined) {
+        // Only the root has no creator; it has nobody above to report to.
+        throw new SubagentError('this agent is the tree root and has no direct creator to report to', 'UNAUTHORIZED')
+      }
+      const targetId = await ctx.subagents.resolveName(sender, requested, exec.signal)
+      // Resolve the creator separately: the requested name may be a path that
+      // happens to reach the same id, and the scope check must compare ids.
+      const parentId = names.parent === undefined
+        ? undefined
+        : await ctx.subagents.resolveName(sender, names.parent, exec.signal)
+      const violation = reportScopeViolation({
+        scope,
+        ...names.parent === undefined ? {} : { parentName: names.parent },
+        targetId,
+        ...parentId === undefined ? {} : { parentId },
+      })
+      if (violation !== undefined) throw new SubagentError(violation, 'UNAUTHORIZED')
+      const message: ContentBlock[] = [{ type: 'text', text: args.message }]
+      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, { signal: exec.signal })
+      return { messageId }
     },
   }))
 }

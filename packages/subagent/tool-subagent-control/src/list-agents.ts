@@ -17,6 +17,8 @@ import type { Agent } from '@deepseek-ai/dsh-agent'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
+import { foldTail } from './log-tail.ts'
+import type { LogEvent } from './log-tail.ts'
 
 type ListAgentsStatus = 'running' | 'inactive' | 'corrupt' | 'unsupported' | 'unavailable'
 
@@ -34,6 +36,12 @@ interface ListAgentsActivity {
   readonly pending?: number
   /** Whether the member's latest closed turn finished normally; absent while one is open. */
   readonly completed?: boolean
+  /** Most recent tool call, so a status read says what the member is doing, not only that it is busy. */
+  readonly tool?: string
+  /** Whether that call has no result yet: the member sits inside this tool right now. */
+  readonly toolRunning?: boolean
+  /** The member's own latest assistant text, collapsed and shortened, as its progress statement. */
+  readonly note?: string
 }
 
 /** One model-facing tree member; unreadable branches report their failure as status. */
@@ -102,6 +110,8 @@ async function probeActivity(
       ...tokens === undefined ? {} : { tokens },
       ...pending === undefined || pending === 0 ? {} : { pending },
       ...timing?.lastTurnCompleted === undefined ? {} : { completed: timing.lastTurnCompleted },
+      // The log tail answers "doing what", which turn counters alone cannot.
+      ...foldTail(observation.events as readonly LogEvent[]),
     }
   } catch (error) {
     if (signal.aborted) throw error
@@ -163,6 +173,8 @@ function describeActivity(entry: ListAgentsEntry): string {
   }
   if (entry.tokens !== undefined) parts.push(`${formatTokens(entry.tokens)} tok`)
   if (entry.pending !== undefined) parts.push(`${entry.pending} queued`)
+  if (entry.tool !== undefined) parts.push(`${entry.toolRunning === true ? 'running' : 'last tool'} ${entry.tool}`)
+  if (entry.note !== undefined) parts.push(`“${entry.note}”`)
   return parts.join(' · ')
 }
 
@@ -184,7 +196,8 @@ export function registerListAgents(ctx: Context): ToolDefinition {
       + 'the process restarts; ask the user instead of retrying. '
       + 'Each row carries a name, a status, an optional description, and — for members loaded in this process — live '
       + 'progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens '
-      + 'spent, and messages queued for its next step. A row\'s description is the label fixed when that agent was '
+      + 'spent, messages queued for its next step, and what it is doing — the newest tool call, whether that call is '
+      + 'still running, and its own latest one-line statement of the work. A row\'s description is the label fixed when that agent was '
       + 'created — its standing role, not its current task, which lives in the conversation you send it. '
       + 'A descendant\'s name is its path from the root, such as reviewer/checker. '
       + 'running means it is working; inactive means no turn is executing; neither indicates task completion, success, or failure. '
@@ -226,6 +239,9 @@ export function registerListAgents(ctx: Context): ToolDefinition {
                 pending: { type: 'integer' },
                 completed: { type: 'boolean' },
                 created: { type: 'integer' },
+                tool: { type: 'string' },
+                toolRunning: { type: 'boolean' },
+                note: { type: 'string' },
               },
             },
           },
