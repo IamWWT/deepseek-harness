@@ -82,5 +82,8 @@
       ],
       "platform": "web"
     }
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "workspace:~"
   }
 }

@@ -164,9 +164,10 @@ export interface SessionPanelToggleInjected {
     readonly dockable: ObservableSnapshot<SessionPanelDockable>
   }
   /**
-   * Show or hide the panel. With room to dock this flips the docking
-   * preference and closes any overlay; otherwise it opens or closes the
-   * Session's overlay. No effect while no Chat View shows the Session.
+   * Show or hide the panel. A panel that shows hides, whether it shows for the
+   * docking preference or as this Session's overlay; a hidden panel shows
+   * again — docked where its gutter has room, as an overlay where it has none.
+   * No effect while no Chat View shows the Session.
    * @param sessionId - Session whose header holds the toggle.
    */
   readonly toggle: (sessionId: SessionId) => void
@@ -194,18 +195,11 @@ export interface SessionPanelInjected {
    */
   readonly createProbeRef: (sessionId: SessionId, probe: string) => (element: HTMLElement | null) => void
   /**
-   * Close the Session's overlay.
-   * @param sessionId - Session whose overlay closes; another Session's overlay stays.
+   * Close the Session's panel: its overlay when it shows as one, otherwise the
+   * docking preference that keeps the panel up without room to dock.
+   * @param sessionId - Session whose panel closes; another Session's overlay stays.
    */
   readonly closeOverlay: (sessionId: SessionId) => void
-  /**
-   * Flip one Session's panel preference, the same action its header toggle takes.
-   * The panel needs it when the preference is `pinned` and the gutter has no room:
-   * that state shows an overlay without any overlay being open, so "dismiss" must
-   * collapse the preference instead of closing a non-existent overlay.
-   * @param sessionId - Session whose panel preference flips.
-   */
-  readonly toggle: (sessionId: SessionId) => void
   /**
    * Move a section beside another in every Session's panel; the order
    * persists across reloads. Environment does not move, and a section always

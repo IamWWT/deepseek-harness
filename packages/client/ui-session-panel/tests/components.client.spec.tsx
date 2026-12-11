@@ -80,12 +80,11 @@ describe('SessionPanelToggle', () => {
     fireEvent.click(screen.getByRole('button'))
     expect(wide.toggle).toHaveBeenCalledWith(SID)
     cleanup()
-    const narrow = toggleProps(false, DOCKED)
+    const narrow = toggleProps(false, { pinned: false, overlay: null })
     render(<SessionPanelToggle {...narrow.props} />)
     const button = screen.getByRole('button')
-    // 2026-12-11：无停靠空间但偏好为显示时，面板以浮层出现，故报展开。
-    expect(button.getAttribute('aria-expanded')).toBe('true')
-    expect(button.hasAttribute('aria-controls')).toBe(true)
+    expect(button.getAttribute('aria-expanded')).toBe('false')
+    expect(button.hasAttribute('aria-controls')).toBe(false)
     fireEvent.click(button)
     expect(narrow.toggle).toHaveBeenCalledWith(SID)
   })
@@ -209,7 +208,7 @@ describe('SessionPanel', () => {
       })
     }
     expect(observed.map(entry => entry.element)).toEqual([view.container.querySelector('[data-session-panel-probe]')])
-    // 2026-12-11：偏好为显示时，没有停靠空间改为浮层，不再整块消失。
+    // 没有停靠空间时面板以浮层出现，不再整块消失。
     expect(screen.getByRole('complementary').getAttribute('data-session-panel')).toBe('overlay')
     expect(state.dockable.getSnapshot().get(SID)).toBe(false)
     resize(1)
@@ -458,7 +457,7 @@ describe('SessionPanel', () => {
       const open = panelProps(false, { pinned: true, overlay: SID })
       const view = render(<SessionPanel {...open.props} />)
       const panel = panelOf()!
-      const closed = panelProps(false, { pinned: false, overlay: null })
+      const closed = panelProps(false, HIDDEN)
       view.rerender(<SessionPanel {...closed.props} />)
       expect([panel.getAttribute('data-session-panel'), panel.getAttribute('data-session-panel-motion')]).toEqual(['overlay', 'exit'])
       fireEvent.keyDown(document, { key: 'Escape' })
@@ -469,19 +468,16 @@ describe('SessionPanel', () => {
       expect([panel.getAttribute('data-session-panel'), panel.getAttribute('data-session-panel-motion')]).toEqual(['overlay', 'enter'])
     })
 
-    it('shows and hides at once when the room to dock changes, as on a mount, a Session switch, or a resized window', () => {
+    it('switches between docked and overlay when the room changes, playing no motion', () => {
       allowMotion()
-      const view = render(<SessionPanel {...panelProps(false, { pinned: false, overlay: null }).props} />)
-      expect(panelOf()).toBeNull()
-      view.rerender(<SessionPanel {...panelProps(true, DOCKED).props} />)
-      expect(panelOf()!.hasAttribute('data-session-panel-motion')).toBe(false)
+      const view = render(<SessionPanel {...panelProps(true, DOCKED).props} />)
+      expect(panelOf()!.getAttribute('data-session-panel')).toBe('docked')
+      // 空间没了：改成浮层，不播放进出动画。
+      view.rerender(<SessionPanel {...panelProps(false, DOCKED).props} />)
+      expect([panelOf()!.getAttribute('data-session-panel'), panelOf()!.hasAttribute('data-session-panel-motion')]).toEqual(['overlay', false])
       expect(probeOf(view.container).hasAttribute('data-session-panel-moving')).toBe(false)
-      view.rerender(<SessionPanel {...panelProps(false, { pinned: false, overlay: null }).props} />)
-      expect(panelOf()).toBeNull()
-      // A change of the room while the panel stays hidden changes nothing either.
-      view.rerender(<SessionPanel {...panelProps(true, HIDDEN).props} />)
-      view.rerender(<SessionPanel {...panelProps(false, HIDDEN).props} />)
-      expect(panelOf()).toBeNull()
+      view.rerender(<SessionPanel {...panelProps(true, DOCKED).props} />)
+      expect(panelOf()!.getAttribute('data-session-panel')).toBe('docked')
     })
 
     it('plays nothing for a reader who asked for reduced motion', () => {

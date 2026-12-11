@@ -44,15 +44,26 @@ export type {
 export const inject = ['slots', 'locale', 'remote', 'uiResponsive']
 
 /**
+ * Host-synced settings of the Session panel, read through the synced refs the
+ * Client face receives. Every read may be absent: the Host does not project a
+ * field it cannot send, and a newer browser may meet an older Host.
+ */
+interface SessionPanelSettings {
+  /** Whether the panel starts expanded in every Session. */
+  readonly defaultExpanded?: { readonly get?: () => boolean | undefined }
+}
+
+/**
  * Client plugin body: register the dictionaries, the fold control and row
  * details Factories, the header toggle, the panel, and the Environment section
  * with its project row.
  * @param ctx - client root context.
+ * @param config - Host-synced settings; absent settings keep the expanded default.
  */
-export function apply(ctx: ClientContext): void {
+export function apply(ctx: ClientContext, config?: SessionPanelSettings): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-session-panel: dictionaries')
   const t = ctx.locale.bind(NS)
-  const state = new SessionPanelState()
+  const state = new SessionPanelState(config?.defaultExpanded?.get?.() ?? true)
   ctx.effect(() => () => { state.dispose() }, 'ui-session-panel: overlay follower and dock probes')
   const sections = sectionSource(ctx)
   const host: ObservableSnapshot<RemoteHostFacts> = {
@@ -88,8 +99,7 @@ export function apply(ctx: ClientContext): void {
     inject: (): SessionPanelInjected => ({
       hooks: { visibility: state.visibility, sections, probes: state.probes },
       createProbeRef: (sessionId, probe) => state.createProbeRef(sessionId, probe),
-      closeOverlay: (sessionId) => { state.closeOverlay(sessionId) },
-      toggle: (sessionId) => { state.toggle(sessionId) },
+      closeOverlay: (sessionId) => { state.dismiss(sessionId) },
       moveSection: (id, target, placement) => { sections.move(id, target, placement) },
     }),
   }, SessionPanel))

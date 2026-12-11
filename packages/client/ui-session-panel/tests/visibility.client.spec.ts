@@ -69,13 +69,15 @@ describe('presentationOf', () => {
   it.each([
     [true, true, null, 'docked'],
     [true, true, A, 'docked'],
-    [true, false, null, 'hidden'],
-    [true, false, A, 'hidden'],
+    // 没有停靠空间时，偏好为显示就以浮层出现，不再整块消失。
     [false, true, null, 'overlay'],
-    [false, false, null, 'hidden'],
     [false, true, A, 'overlay'],
-    [false, false, A, 'overlay'],
     [false, true, B, 'overlay'],
+    [true, false, null, 'hidden'],
+    // 已经开着的浮层有了空间就转为停靠，不会突然消失。
+    [true, false, A, 'docked'],
+    [false, false, null, 'hidden'],
+    [false, false, A, 'overlay'],
   ] as const)('fits=%s pinned=%s overlay=%s shows %s', (fits, pinned, overlay, expected) => {
     expect(presentationOf(fits, { pinned, overlay }, A)).toBe(expected)
   })
@@ -176,30 +178,50 @@ describe('SessionPanelState visibility', () => {
 
   it('flips and persists the docking preference when the gutter has room, closing any overlay', () => {
     const { state, a } = newState()
-    state.toggle(A)
-    expect(state.visibility.getSnapshot().overlay).toBe(A)
     a.resize(1)
-    expect(state.visibility.getSnapshot().overlay).toBeNull()
     state.toggle(A)
     expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
-    // 2026-12-11（下游）：不再持久化「关掉」，新实例默认展开。
-    expect(new SessionPanelState().visibility.getSnapshot().pinned).toBe(true)
+    expect(localStorage.getItem(PINNED_STORAGE_KEY)).toBe('false')
+    expect(new SessionPanelState().visibility.getSnapshot().pinned).toBe(false)
     state.toggle(A)
     expect(state.visibility.getSnapshot().pinned).toBe(true)
   })
 
-  it('opens and closes one Session overlay without touching the docking preference', () => {
+  it('收起点着也收得起：没有停靠空间时，先把偏好收掉再谈浮层', () => {
+    const { state } = newState()
+    // 开局偏好在，面板以浮层显示；点一下必须真的消失。
+    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('overlay')
+    state.toggle(A)
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
+    // 再点一下只给本会话开浮层，不动全局偏好之外的会话。
+    state.toggle(A)
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: A })
+  })
+
+  it('opens and closes one Session overlay while the preference is off', () => {
     const { state } = newState()
     state.toggle(A)
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    state.toggle(A)
     state.toggle(B)
-    expect(state.visibility.getSnapshot()).toEqual({ pinned: true, overlay: B })
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: B })
     state.closeOverlay(A)
     expect(state.visibility.getSnapshot().overlay).toBe(B)
-    state.toggle(B)
+    state.closeOverlay(B)
     expect(state.visibility.getSnapshot().overlay).toBeNull()
+  })
+
+  it('dismisses the panel whether it shows as an overlay or for the preference', () => {
+    const { state } = newState()
+    // 只因偏好显示（浮层没开）时，关掉要收掉偏好，否则点了没反应。
+    state.dismiss(A)
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    // 开着浮层时，关掉只收浮层，偏好本来就没开。
     state.toggle(A)
-    state.closeOverlay(A)
-    expect(state.visibility.getSnapshot().overlay).toBeNull()
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: A })
+    state.dismiss(A)
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
   })
 
   it('ignores the toggle of a Session that no Chat View shows', () => {
@@ -209,8 +231,8 @@ describe('SessionPanelState visibility', () => {
     expect(state.visibility.getSnapshot()).toBe(before)
   })
 
-  it('ignores a stored collapse preference: the default is expanded', () => {
-    localStorage.setItem(PINNED_STORAGE_KEY, 'false')
+  it('treats a stored value other than false as the default', () => {
+    localStorage.setItem(PINNED_STORAGE_KEY, '"yes"')
     expect(newState().state.visibility.getSnapshot().pinned).toBe(true)
   })
 
@@ -231,12 +253,14 @@ describe('SessionPanelState visibility', () => {
   it('closes an overlay once its gutter can dock the panel, without reopening it when the gutter narrows again', () => {
     const { state, a } = newState()
     state.toggle(A)
+    state.toggle(A)
     a.resize(0.5)
     expect(state.visibility.getSnapshot().overlay).toBe(A)
     a.resize(1)
-    expect(state.visibility.getSnapshot()).toEqual({ pinned: true, overlay: null })
+    expect(state.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    // 收起后窗口再变窄也不会自己回来。
     a.resize(0)
-    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('overlay')
+    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
   })
 
   it('closes an overlay once no Chat View shows its Session, so returning to it shows no overlay', () => {
@@ -245,7 +269,6 @@ describe('SessionPanelState visibility', () => {
     a.detach()
     expect(state.visibility.getSnapshot().overlay).toBeNull()
     probeOf(state, A)
-    // 浮层不会自己回来；2026-12-11 起 pinned 会常显，故按「偏好为隐藏」这一档验证。
     expect(presentationOf(false, { ...state.visibility.getSnapshot(), pinned: false }, A)).toBe('hidden')
   })
 

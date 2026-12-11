@@ -6526,6 +6526,10 @@ importers:
         version: 19.3.1
 
   packages/client/ui-session-panel:
+    dependencies:
+      '@deepseek-ai/schemastery':
+        specifier: link:../../../vendor/schemastery
+        version: link:../../../vendor/schemastery
     devDependencies:
       '@deepseek-ai/cordis':
         specifier: workspace:~

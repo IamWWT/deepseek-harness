@@ -19,12 +19,11 @@ const NO_PROBES: SessionPanelProbes = new Map()
 export function presentationOf(
   fits: boolean, visibility: SessionPanelVisibility, sessionId: SessionId,
 ): SessionPanelPresentation | 'hidden' {
-  // 2026-12-11（下游）：停靠偏好优先于空间。偏好是「显示」时，gutter 放不下就改成浮层，
-  // 而不是整块消失——否则右栏一收起（或切到还没展开右栏的会话），用户以为一直跟着自己的
-  // 会话面板就没了。偏好为「隐藏」时维持原行为：有空间也不显示，只有显式打开的浮层才显示。
-  if (visibility.pinned) return fits ? 'docked' : 'overlay'
-  if (fits) return 'hidden'
-  return visibility.overlay === sessionId ? 'overlay' : 'hidden'
+  // 显示与否只看「偏好 + 浮层」，空间只决定**怎么显示**（停靠 / 浮层）。
+  // 旧逻辑把「没有停靠空间」当成「不显示」：右栏一展开或窗口一变窄，
+  // 那块面板就整块消失，看起来像「跟着上一个会话跑了」。
+  if (!visibility.pinned && visibility.overlay !== sessionId) return 'hidden'
+  return fits ? 'docked' : 'overlay'
 }
 
 /**
@@ -40,9 +39,7 @@ export function presentationOf(
  */
 export class SessionPanelState {
   // A stored value other than `false` keeps the default: the panel docks.
-  // 2026-12-11（下游）：不再持久化「关掉」这个状态——默认在每个会话都展开。
-  // 用户关掉只在当前页面生效，刷新或切会话后恢复展开（需求方明确要求「都应该默认全部展开」）。
-  private readonly pinned = createSnapshotStore<unknown>(true)
+  private readonly pinned = createSnapshotStore<unknown>(true, { persist: { name: PINNED_STORAGE_KEY } })
   private readonly overlay = createSnapshotStore<SessionId | null>(null)
   private readonly room = createSnapshotStore<SessionPanelDockable>(NO_SESSIONS)
   private readonly fits = createSnapshotStore<SessionPanelProbes>(NO_PROBES)
@@ -53,6 +50,18 @@ export class SessionPanelState {
   private current: SessionPanelVisibility = { pinned: this.pinned.getSnapshot() !== false, overlay: null }
   /** Stops following the open overlay's gutter. */
   private unfollow: () => void = () => {}
+
+  /**
+   * Apply the configured default for the docking preference.
+   *
+   * The preference is persisted, so a value the reader last chose wins on a reload.
+   * An explicit plugin config overrides it once per start — that is what makes
+   * 「显示会话面板」可配置成默认展开或默认收起，而不必每次手动点。
+   * @param defaultExpanded - configured default; omitted leaves the stored value alone.
+   */
+  constructor(defaultExpanded?: boolean) {
+    if (defaultExpanded !== undefined) this.pinned.set(defaultExpanded)
+  }
 
   /** Combined visibility; the snapshot keeps its identity until a member changes. */
   readonly visibility: ObservableSnapshot<SessionPanelVisibility> = {
@@ -112,16 +121,32 @@ export class SessionPanelState {
   toggle(sessionId: SessionId): void {
     const dockable = this.room.getSnapshot().get(sessionId)
     if (dockable === undefined) return
-    if (dockable) {
-      this.pinned.set(!this.visibility.getSnapshot().pinned)
+    const { pinned, overlay } = this.visibility.getSnapshot()
+    if (pinned || overlay === sessionId) {
+      // 正在显示就收起。只因偏好而显示时必须一并收掉偏好，否则关了也还在。
+      if (pinned) this.pinned.set(false)
       this.setOverlay(null)
       return
     }
-    this.setOverlay(this.overlay.getSnapshot() === sessionId ? null : sessionId)
+    if (dockable) this.pinned.set(true)
+    else this.setOverlay(sessionId)
   }
 
   /**
-   * Close a Session's overlay.
+   * Close a Session's panel: its overlay, or the docking preference that keeps
+   * the panel up when its gutter has no room to dock it.
+   * @param sessionId - Session whose panel closes.
+   */
+  dismiss(sessionId: SessionId): void {
+    if (this.overlay.getSnapshot() === sessionId) {
+      this.setOverlay(null)
+      return
+    }
+    if (this.visibility.getSnapshot().pinned) this.pinned.set(false)
+  }
+
+  /**
+   * Close a Session's overlay only, leaving the docking preference alone.
    * @param sessionId - Session whose overlay closes; another Session's overlay stays open.
    */
   closeOverlay(sessionId: SessionId): void {

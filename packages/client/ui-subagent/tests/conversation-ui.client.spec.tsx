@@ -964,8 +964,7 @@ describe('SubagentsSection', () => {
     })) as Record<SessionId, SessionSummary>
     const input = props(catalog({ entries }), {}, summaries)
     render(<HeaderCatalog {...input} />)
-    // Nine rows fold to five; this case reads every row's measures.
-    fireEvent.click(document.querySelector('[data-fold]') as HTMLElement)
+    // 下游默认全展开（超过五行的部分不再折起），这里直接读每一行的量。
 
     const runningRow = screen.getByRole('treeitem', { name: /running.*4\.6K tok · 1分10秒/ })
     // The row keeps only the compact duration; the tokens and exact duration show in its hover card.
@@ -1426,31 +1425,35 @@ describe('SubagentsSection', () => {
     expect(shownRows()).toEqual(['b', 'd', 'a', 'c'])
   })
 
-  it('shows six rows in full and holds two back from seven, behind a fold control that shows them and folds again', () => {
+  it('shows every row by default, and a fold control that holds the rows past five back and shows them again', () => {
     const six = ['a', 'b', 'c', 'd', 'e', 'f'].map(id => member(id))
     const full = render(<HeaderCatalog {...props(catalog({ entries: six }))} />)
     expect(shownRows()).toHaveLength(6)
     expect(fold()).toBeNull()
     full.unmount()
     render(<HeaderCatalog {...props(catalog({ entries: [...six, member('g')] }))} />)
-    expect(shownRows()).toEqual(['a', 'b', 'c', 'd', 'e'])
+    // 下游默认全展开：七行一开就都在，控件先显示「收起」。
+    expect(shownRows()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
     const control = fold() as HTMLElement
     expect([control.textContent, control.getAttribute('aria-label'), control.getAttribute('aria-expanded')])
-      .toEqual(['显示其余 2 个', '显示其余 2 个（子智能体）', 'false'])
+      .toEqual(['收起', '收起（子智能体）', 'true'])
     // The control follows the tree instead of joining it, so the tree holds only its rows.
     expect(screen.getByRole('tree').contains(control)).toBe(false)
     fireEvent.click(control)
-    expect(shownRows()).toEqual(['a', 'b', 'c', 'd', 'e', 'f', 'g'])
+    expect(shownRows()).toEqual(['a', 'b', 'c', 'd', 'e'])
     expect([fold()?.textContent, fold()?.getAttribute('aria-label'), fold()?.getAttribute('aria-expanded')])
-      .toEqual(['收起', '收起（子智能体）', 'true'])
+      .toEqual(['显示其余 2 个', '显示其余 2 个（子智能体）', 'false'])
     fireEvent.click(fold() as HTMLElement)
-    expect(shownRows()).toHaveLength(5)
+    expect(shownRows()).toHaveLength(7)
   })
 
   it('holds back running subagents too once more than five run, counting every row behind the control', () => {
     const entries = [...Array.from({ length: 8 }, (_, index) => member(`run-${index}`, 'running')), member('done-0'), member('done-1')]
     render(<HeaderCatalog {...props(catalog({ entries }), {}, timed(Object.fromEntries(entries.map((entry, index) =>
       [entry.id, entry.activity === 'running' ? { running: index } : { updated: index }]))))} />)
+    // 默认全展开：十行都在；收起后同样是前五行，控件报出被收回的 5 行。
+    expect(shownRows()).toHaveLength(10)
+    fireEvent.click(fold() as HTMLElement)
     expect(shownRows()).toEqual(['run-7', 'run-6', 'run-5', 'run-4', 'run-3'])
     expect(fold()?.textContent).toBe('显示其余 5 个')
   })
@@ -1459,12 +1462,15 @@ describe('SubagentsSection', () => {
     const store = createSubagentsSectionStore().create()
     const entries = Array.from({ length: 9 }, (_, index) => member(`s-${index}`))
     const first = render(<HeaderCatalog {...props(catalog({ entries }))} store={store} />)
+    // 默认全展开，点一次收起并把选择记进本会话的 store。
+    expect(shownRows()).toHaveLength(9)
     fireEvent.click(fold() as HTMLElement)
-    expect(store.getSnapshot()).toEqual({ unfolded: true })
+    expect(store.getSnapshot()).toEqual({ unfolded: false })
+    expect(shownRows()).toHaveLength(5)
     first.unmount()
     render(<HeaderCatalog {...props(catalog({ entries }))} store={store} />)
-    expect(shownRows()).toHaveLength(9)
-    expect(fold()?.getAttribute('aria-expanded')).toBe('true')
+    expect(shownRows()).toHaveLength(5)
+    expect(fold()?.getAttribute('aria-expanded')).toBe('false')
   })
 
   it.each(Object.entries({ zh, en }))('names the fold control with its visible text first in %s', (_locale, copy) => {

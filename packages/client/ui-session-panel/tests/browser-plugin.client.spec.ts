@@ -80,11 +80,15 @@ describe('ui-session-panel browser half', () => {
     attach({} as HTMLElement)
     expect(panel.hooks.probes.getSnapshot().get('main')).toBe(false)
     expect(toggle.hooks.dockable.getSnapshot().get(SID)).toBe(false)
+    // 偏好开局为显示：第一次点击就是收起，再点只为这个会话开浮层。
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: true, overlay: SID })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: null })
+    toggle.toggle(SID)
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: SID })
     panel.closeOverlay(SID)
     expect(panel.hooks.visibility.getSnapshot().overlay).toBeNull()
     toggle.toggle(SID)
+    expect(panel.hooks.visibility.getSnapshot()).toEqual({ pinned: false, overlay: SID })
     // Disposing the plugin withdraws the probe and stops the open overlay from following the room to dock.
     await fiber.dispose()
     expect(toggle.hooks.dockable.getSnapshot().has(SID)).toBe(false)
