@@ -1,5 +1,4 @@
-- list:
-  - listitem:
-    - button "completed · continuable example editor {{age}}":
-      - img "completed · continuable"
-      - text: example editor {{age}}
+- tree "Subagent sessions":
+  - treeitem "example editor recorded-grandchild · continuable · completed 0 tok · {{duration}}" [level=1]:
+    - text: example editor {{duration}}
+    - button "Open example editor in sidebar"

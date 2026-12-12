@@ -1,2 +1,3 @@
-- heading "Subagents" [level=2]
-- text: 2 completed
+- heading "Subagents" [level=2]:
+  - button "Subagents" [expanded]
+- text: 2 total 2 completed

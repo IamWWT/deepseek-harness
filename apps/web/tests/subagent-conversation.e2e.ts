@@ -498,7 +498,7 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
       const card = page.locator('[data-session-panel-details]')
       await card.waitFor()
       expect(await card.evaluate(element => [...element.children].map(child => child.textContent).slice(0, 3)))
-        .toEqual([LABEL, `Owner: ${CHILD_NAME}`, 'completed · continuable'])
+        .toEqual([LABEL, 'completed · continuable', `Owner: ${CHILD_NAME}`])
       // The panel sits at the window's end, so the stylesheet opens the card on the row's start side:
       // 8px before the row, its top on the row's top, inside the viewport.
       const placement = await card.evaluate((element) => {

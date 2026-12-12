@@ -16,11 +16,13 @@
   - button "Jump to turn 2"
 - complementary "Session panel":
   - region "Environment":
-    - heading "Environment" [level=2]
+    - heading "Environment" [level=2]:
+      - button "Environment" [expanded]
     - text: workspace {{cwd}}
   - region "Subagents":
-    - heading "Subagents" [level=2]
-    - text: 1 completed
+    - heading "Subagents" [level=2]:
+      - button "Subagents" [expanded]
+    - text: 1 total 1 completed
     - tree "Subagent sessions":
       - treeitem "example editor recorded-grandchild · continuable · completed 0 tok · {{duration}}" [level=1]:
         - text: example editor {{duration}}

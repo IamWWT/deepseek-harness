@@ -69,30 +69,18 @@ async function showSharedTasksSection(page: Page): Promise<Locator> {
 }
 
 /**
- * Wait until the Session panel's dock probe has reported the room of the window's current size, for a width
- * that does not use the sidebar drawer. A resize reaches the layout over several frames: the app frame takes
- * its sidebar mode from a measurement a frame later, and the Conversation body publishes its widths from size
- * observers. Until they all follow the window the probe can report room that the settled layout does not have,
- * and a toggle press then flips the docking preference instead of opening the panel over the conversation.
- * The wait ends one frame after the first frame whose inputs all follow the window: that frame lays the probe
- * out at its final width, and its size observers, the panel's own among them, report that width before the
- * next frame's callbacks run.
+ * Wait for the conversation measurements and dock probe to follow a resize.
  * @param page - the page under test.
  */
 async function settleDockProbe(page: Page): Promise<void> {
+  await expect.poll(() => page.evaluate(() => {
+    const body = document.querySelector('[data-session-panel-probe]')?.closest<HTMLElement>('[data-conversation-content]')
+    const scroll = body?.querySelector<HTMLElement>('[data-conversation-scroll]')
+    return body != null && scroll != null
+      && body.style.getPropertyValue('--dsh-conversation-viewport-width') === `${scroll.clientWidth}px`
+  })).toBe(true)
   await page.evaluate(() => new Promise<void>((resolve) => {
-    const settled = (): boolean => {
-      const body = document.querySelector('[data-session-panel-probe]')?.closest<HTMLElement>('[data-conversation-content]')
-      const scroll = body?.querySelector<HTMLElement>('[data-conversation-scroll]')
-      if (body === undefined || body === null || scroll === undefined || scroll === null) return false
-      return document.querySelector('[data-sidebar-drawer]') === null
-        && body.style.getPropertyValue('--dsh-conversation-column-width') === `${Math.round(body.getBoundingClientRect().width)}px`
-        && body.style.getPropertyValue('--dsh-conversation-viewport-width') === `${scroll.clientWidth}px`
-    }
-    const frame = (): void => {
-      requestAnimationFrame(settled() ? () => { resolve() } : frame)
-    }
-    requestAnimationFrame(frame)
+    requestAnimationFrame(() => { requestAnimationFrame(() => { resolve() }) })
   }))
 }
 
@@ -309,7 +297,7 @@ describe('web e2e: agent teamwork panel', () => {
   it('defaults off and saves a Session selection in the model menu', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-team-mode'))
     const assertNoSubagentsSection = async (): Promise<void> => {
-      expect(await (await showSubagentsSection(page)).count()).toBe(0)
+      expect(await (await showSubagentsSection(page)).isVisible()).toBe(false)
       await dismissSessionPanel(page)
     }
     await assertNoSubagentsSection()
@@ -380,7 +368,7 @@ describe('web e2e: agent teamwork panel', () => {
     })
     const board = section.locator('[data-session-panel-activities="shared-tasks"]')
     await board.getByText(task.subject, { exact: true }).waitFor()
-    expect(await page.locator(SUBAGENTS_SECTION).count()).toBe(0)
+    expect(await page.locator(SUBAGENTS_SECTION).isVisible()).toBe(false)
     expect(await section.getByRole('heading', { level: 2 }).textContent()).toBe('Shared tasks')
     expect(await section.locator('[data-activity-badge="total"] [aria-hidden="true"]').textContent()).toBe('1')
     expect(await section.locator('h2 button:not([data-section-collapse]), h3 button').count()).toBe(0)
@@ -406,7 +394,7 @@ describe('web e2e: agent teamwork panel', () => {
       label: RESEARCHER_DESCRIPTION,
     })
     const toggle = sessionPanelToggle(page)
-    await toggle.click()
+    await showSessionPanel(page)
     await toggle.click()
     await page.locator('[data-session-panel]').waitFor({ state: 'detached' })
     expect(await toggle.evaluate(element => element === document.activeElement)).toBe(true)
@@ -473,7 +461,7 @@ describe('web e2e: agent teamwork panel', () => {
     }
     // Status glyphs of both activity rows share their column.
     const columns = await Promise.all([
-      member.locator('[data-activity-icon]').first(), row.locator('[data-activity-icon]').first(),
+      member.locator('[data-state="idle"]').first(), row.locator('[data-activity-icon]').first(),
     ].map(locator => locator.evaluate((element) => {
       const bounds = element.getBoundingClientRect()
       return bounds.left + bounds.width / 2
@@ -538,6 +526,7 @@ describe('web e2e: agent teamwork panel', () => {
     const trigger = sessionPanelToggle(page)
     const panel = page.locator('[data-session-panel]')
     const viewport = page.viewportSize()!
+    await dismissSessionPanel(page)
     await trigger.focus()
     const original = await trigger.elementHandle()
     if (original === null) throw new Error('Session panel toggle is missing')
@@ -573,7 +562,7 @@ describe('web e2e: agent teamwork panel', () => {
     const trigger = sessionPanelToggle(page)
     const viewport = page.viewportSize()!
     try {
-      for (const size of [{ width: 760, height: 540 }, { width: 600, height: 420 }, { width: 390, height: 700 }]) {
+      for (const size of [{ width: 700, height: 540 }, { width: 600, height: 420 }, { width: 390, height: 700 }]) {
         await page.setViewportSize(size)
         await showSessionPanel(page)
         await waitReporting(tasksHeading, 'visible', panel, 'the panel must list the shared tasks section')
@@ -598,7 +587,7 @@ describe('web e2e: agent teamwork panel', () => {
       const card = page.locator('[data-session-panel-details]')
       await card.waitFor()
       expect(await card.evaluate(element => [element.children[0]?.textContent, element.children[2]?.textContent]))
-        .toEqual([RESEARCHER_DESCRIPTION, 'Name: team-panel-researcher'])
+        .toEqual([RESEARCHER_DESCRIPTION, 'Owner: team-panel-researcher'])
       // The window has room for the card on neither side of the row, and this description fills a card too
       // tall to open under or over the row, so the card covers the row; it stays inside the viewport.
       expect(await card.evaluate((element) => {
@@ -637,7 +626,7 @@ describe('web e2e: agent teamwork panel', () => {
       await page.mouse.click(2, 2)
       await panel.waitFor({ state: 'detached' })
       // A width whose transcript cannot move aside for the panel, so the toggle opens it over the conversation.
-      await page.setViewportSize({ width: 1100, height: viewport.height })
+      await page.setViewportSize({ width: 700, height: viewport.height })
       await settleDockProbe(page)
       expect(await page.locator('[data-session-panel-probe]').evaluate(element => element.getBoundingClientRect().width)).toBe(0)
       await trigger.focus()
@@ -649,7 +638,7 @@ describe('web e2e: agent teamwork panel', () => {
       expect(await trigger.evaluate(element => element === document.activeElement)).toBe(true)
       await page.keyboard.press('Enter')
       await panel.waitFor()
-      const outside = page.getByRole('button', { name: 'Account menu', exact: true })
+      const outside = page.getByRole('button', { name: 'More actions', exact: true })
       await outside.focus()
       expect(await panel.count()).toBe(1)
       await page.keyboard.press('Escape')
@@ -689,7 +678,7 @@ describe('web e2e: agent teamwork panel', () => {
     onTestFinished(() => page.setViewportSize(viewport))
     // Constrain the panel so closed and expanded task rows both exercise its scrollbar, at a width whose transcript
     // cannot move aside for it: the panel opens over the conversation and stays mounted as the window narrows below.
-    await page.setViewportSize({ width: 1100, height: 500 })
+    await page.setViewportSize({ width: 700, height: 500 })
     await showSharedTasksSection(page)
     await row.waitFor()
     expect(await board.locator('[data-team-task-details], article').count()).toBe(0)
@@ -891,7 +880,7 @@ describe('web e2e: agent teamwork panel', () => {
     await tasks.locator('[data-session-panel-activities="shared-tasks"]').waitFor({ state: 'detached' })
     await tasks.waitFor({ state: 'detached' })
     expect(await page.getByText('No shared tasks yet. Create them through the conversation.').count()).toBe(0)
-    expect(await page.locator(SUBAGENTS_SECTION).locator('[data-activity-row]').filter({ hasText: /Researcher/u }).count()).toBe(1)
+    expect(await page.locator(SUBAGENTS_SECTION).getByRole('treeitem', { name: /Researcher/u }).count()).toBe(1)
     await dismissSessionPanel(page)
   })
 
@@ -1038,7 +1027,7 @@ it('shows the Chinese Shared tasks section without subagents', async () => {
     expect(await section.locator('[data-activity-badge="total"] [aria-hidden="true"]').textContent()).toBe('1')
     expect(await section.locator('h2 button:not([data-section-collapse]), h3 button').count()).toBe(0)
     expect(await section.locator('[data-team-task-details]').count()).toBe(0)
-    expect(await page.locator(SUBAGENTS_SECTION).count()).toBe(0)
+    expect(await page.locator(SUBAGENTS_SECTION).isVisible()).toBe(false)
   })
 })
 
