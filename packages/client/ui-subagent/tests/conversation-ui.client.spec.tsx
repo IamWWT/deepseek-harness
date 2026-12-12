@@ -12,9 +12,8 @@ import type { SubagentAddress, SubagentCatalogEntry } from '@deepseek-ai/dsh-sub
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
 import type { SessionStatusSnapshot } from '@deepseek-ai/dsh-client-ui-session-status/client'
 import { SubagentHeaderLineage, type SubagentHeaderLineageProps } from '../src/client/SubagentHeaderLineage.tsx'
-import {
-  CatalogTree, deriveCatalogs, levelPreparer, subagentActivities,
-} from '../src/client/SubagentCatalog.tsx'
+import { subagentActivities } from '../src/client/SubagentCatalog.tsx'
+import { SubagentsSection, type SubagentsSectionProps } from '../src/client/SubagentsSection.tsx'
 import { SubagentReadOnlyComposer } from '../src/client/SubagentReadOnlyComposer.tsx'
 import { createSubagentsSectionStore } from '../src/client/subagents-store.ts'
 import { en, zh } from '../src/client/locales.ts'
@@ -217,58 +216,14 @@ function renderPanelFactory(name: string, input: object) {
   return <button type="button" data-fold="" aria-expanded={fold.expanded} aria-label={fold.name} onClick={fold.onToggle}>{fold.label}</button>
 }
 
-/** Order a Session's direct subagents as the panel section does: running first by latest start, then by latest update. */
-function sectionOrder(entries: CatalogFixtureEntry[], summaries: Readonly<Record<SessionId, SessionSummary>>): CatalogFixtureEntry[] {
-  return entries
-    .map((entry) => {
-      const summary = summaries[entry.id]
-      const running = entry.activity === 'running'
-      const at = running
-        ? summary?.projectionValues?.subagentTiming?.active?.since ?? 1
-        : Math.max(summary?.updatedAt ?? 0, 1)
-      return { entry, running, at }
-    })
-    .sort((left, right) => Number(right.running) - Number(left.running) || right.at - left.at)
-    .map(row => row.entry)
-}
-
-/** The tree with its Session's fold store (a fresh one unless given) and fold control, without panel density. */
+/** The section with the panel owner values, its Session's store (a fresh one unless given), and the fold control. */
 function Section({ store, dismissOverlay, ...props }: Omit<HeaderCatalogProps, 'lineageSessionId' | 'displayTitle'>) {
   const [own] = useState(() => store ?? createSubagentsSectionStore().create())
   const [useStore] = useState(() => bindSnapshotSelector(own))
-  const unfolded = useStore(state => state.unfolded)
-  const projections = props.useSessions(state => state.projectionsBySession)
-  const summaries = props.useSessions(state => state.byId)
-  const statuses = props.useSessionStatus(value => value)
-  const catalogs = deriveCatalogs(projections, summaries, statuses)
-  const catalog = catalogs[props.sessionId]
-  if (catalog === undefined || (catalog.state !== 'error' && catalog.entries.length === 0)) return null
-  const ordered = sectionOrder(catalog.entries as CatalogFixtureEntry[], summaries)
-  const foldable = ordered.length > 6
-  const shown = { ...catalog, entries: (foldable && !unfolded ? ordered.slice(0, 5) : ordered) as typeof catalog.entries }
-  const label = unfolded ? props.t('list.less') : props.t('list.more', { count: ordered.length - 5 })
-  return (
-    <>
-      <CatalogTree
-        rootSessionId={props.sessionId}
-        catalog={shown}
-        catalogs={catalogs}
-        summaries={summaries}
-        openChild={props.openChild}
-        openChildAside={props.openChildAside}
-        prepareLevel={levelPreparer(props.prepareCatalog)}
-        onOpened={dismissOverlay ?? vi.fn()}
-        closeOnNavigation={false}
-        t={props.t}
-      />
-      {foldable && renderPanelFactory('conversation.session.panel.fold', {
-        expanded: unfolded,
-        label,
-        name: props.t('list.foldName', { label }),
-        onToggle: () => { own.actions.unfoldedSet(!unfolded) },
-      })}
-    </>
-  )
+  const sectionProps = {
+    ...props, presentation: 'docked', dismissOverlay: dismissOverlay ?? vi.fn(), useStore, actions: own.actions, renderFactorySlot: renderPanelFactory,
+  } as SubagentsSectionProps
+  return <SubagentsSection {...sectionProps} />
 }
 
 describe('SubagentHeaderLineage', () => {
@@ -302,7 +257,7 @@ describe('SubagentHeaderLineage', () => {
     }), {}, { [CHILD]: { ...summary(CHILD, 1), running: true } })
     render(<HeaderCatalog {...input} />)
     const named = screen.getByRole('treeitem', { name: /^Review the diff reviewer/ })
-    expect(within(named).getByText('reviewer')).toBeTruthy()
+    expect(within(named).getByText('Review the diff')).toBeTruthy()
     expect(within(named).queryByText(CHILD)).toBeNull()
     const undescribed = screen.getByRole('treeitem', { name: /^checker/ })
     expect(within(undescribed).getAllByText('checker')).toHaveLength(1)
@@ -732,7 +687,7 @@ describe('SubagentHeaderLineage', () => {
 describe('CatalogTree', () => {
 
 
-  it('shows the description above the Session id and opens the row without a description toggle', () => {
+  it('names the row with the description and Session id and opens it without a description toggle', () => {
     const description = 'Check the construction and all bounds. '.repeat(20).trim()
     const input = props(catalog({
       entries: [{ id: CHILD, mode: 'continuable', label: description, activity: 'running' }],
@@ -741,7 +696,7 @@ describe('CatalogTree', () => {
     render(<HeaderCatalog {...input} dismissOverlay={dismissOverlay} />)
     const row = screen.getByRole('treeitem', { name: new RegExp(CHILD) })
     const primary = within(row).getByText(description)
-    expect(within(row).getByText(CHILD)).toBeTruthy()
+    expect(within(row).queryByText(CHILD)).toBeNull()
     expect(row.getAttribute('aria-label')).toMatch(/^Check the construction/)
     expect(primary.tagName).toBe('SPAN')
     expect(primary.getAttribute('aria-expanded')).toBeNull()
@@ -924,7 +879,6 @@ describe('CatalogTree', () => {
     // 下游默认全展开（超过五行的部分不再折起），这里直接读每一行的量。
 
     const runningRow = screen.getByRole('treeitem', { name: /running.*4\.6K tok · 1分10秒/ })
-    expect(within(runningRow).getByText('4.6K tok')).toBeTruthy()
     expect(within(runningRow).getByText('1分10秒')).toBeTruthy()
     const finishedRow = screen.getByRole('treeitem', { name: /finished.*已完成.*123 tok · 1小时02分03秒/ })
     expect(finishedRow.querySelector('[data-state="done"]')).not.toBeNull()

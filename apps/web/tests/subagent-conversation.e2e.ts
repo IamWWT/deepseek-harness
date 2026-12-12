@@ -152,7 +152,8 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
       replayChildFixtures: [childFixturePath],
       paceMs: 25,
     })
-    browser = await chromium.launch()
+    const executablePath = process.env.DSH_PLAYWRIGHT_EXECUTABLE_PATH
+    browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
     await mkdir(fileURLToPath(new URL('../../../.artifacts/screenshots/non-migrating-session-reads', import.meta.url)), { recursive: true })
     page = await newEnglishPage(browser)
     await pinBrowserClock(page)
@@ -927,13 +928,15 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
     await root.click()
     const rootUrl = narrow.url()
     const overlay = narrow.locator('[data-session-panel="overlay"]')
-    const descendant = overlay.getByRole('treeitem', { name: new RegExp(NESTED_LABEL) })
+    const tree = overlay.locator(SUBAGENTS_SECTION).getByRole('tree', { name: 'Subagent sessions' })
+    const descendant = tree.getByRole('treeitem', { name: new RegExp(NESTED_LABEL), level: 2 })
     await descendant.getByText(NESTED_LABEL, { exact: true }).click()
     const hierarchy = narrow.getByRole('navigation', { name: 'Session hierarchy' })
     await hierarchy.getByRole('button', { name: `Switch subagent: ${NESTED_LABEL}`, exact: true }).waitFor()
     await hierarchy.getByRole('button').first().click()
     await expect.poll(() => narrow.url()).toBe(rootUrl)
     await descendant.waitFor()
+    expect(await narrow.locator('[data-session-panel-toggle]').getAttribute('aria-expanded')).toBe('true')
   })
 
   it('opens a one-shot child as permanently read-only history', async () => {
@@ -1190,7 +1193,8 @@ describe('web e2e: migration-required subagent catalog', () => {
       if (stored === undefined) throw new Error(`historical fixture ${id} is missing`)
       expect(scaffold.ctx.sessionProjections.getProjectionsFromCache(stored.header)).toBeUndefined()
     }
-    browser = await chromium.launch()
+    const executablePath = process.env.DSH_PLAYWRIGHT_EXECUTABLE_PATH
+    browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
     page = await newEnglishPage(browser)
     tripwire = watchConsole(page)
   })

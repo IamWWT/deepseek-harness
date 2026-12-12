@@ -235,8 +235,12 @@ describe('SessionPanel.module.css docking geometry', () => {
   })
 
   it('reads the published composer and viewport heights in the panel box only, resetting them below it', () => {
-    expect(declarationsOf('.panel')['max-height'])
-      .toBe('calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px)')
+    expect(declarationsOf('.panel').height)
+      .toBe('max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - 20px))')
+    expect(declarationsOf(".panel[data-session-panel='overlay']")).toMatchObject({
+      height: 'auto',
+      'max-height': 'calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px)',
+    })
     // The lengths the Conversation publishes for live layout, reset below the box that reads them.
     expect(declarationsOf('.panel > .section')).toEqual({
       '--dsh-composer-height': 'initial',
@@ -244,7 +248,7 @@ describe('SessionPanel.module.css docking geometry', () => {
       '--dsh-chat-end-inset': 'initial',
     })
     // Sections are the panel's only children, and no other rule in this sheet reads either measurement.
-    expect(css.match(/var\(--dsh-(?:composer-height|conversation-viewport-height)/g)).toHaveLength(2)
+    expect(css.match(/var\(--dsh-(?:composer-height|conversation-viewport-height)/g)).toHaveLength(3)
   })
 
   it('keeps the probe out of sight, out of the layout flow, and away from the pointer', () => {

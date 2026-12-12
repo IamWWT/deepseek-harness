@@ -14,6 +14,7 @@ import type { SessionPanelActivities } from '@deepseek-ai/dsh-client-ui-session-
 import { apply as applyLocale, inject as localeInject } from '@deepseek-ai/dsh-client-locale/client'
 import { SubagentHeaderLineage } from '../src/client/SubagentHeaderLineage.tsx'
 import type { SubagentCatalogInjected } from '../src/client/SubagentCatalog.tsx'
+import { SubagentsProgress, SubagentsSection } from '../src/client/SubagentsSection.tsx'
 import { en } from '../src/client/locales.ts'
 import { IconAgentsOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import {
@@ -271,8 +272,12 @@ describe('apply', () => {
       { method: 'refreshProjections', args: [sid('parent')] },
     ])
 
-    expect(ctx.slots.entries('conversation.session.panel.section')).toHaveLength(0)
-    expect(ctx.slots.entries('conversation.session.panel.section.actions')).toHaveLength(0)
+    expect(ctx.slots.entries('conversation.session.panel.section')).toMatchObject([
+      { options: { id: 'subagents', order: 200 }, component: SubagentsSection },
+    ])
+    expect(ctx.slots.entries('conversation.session.panel.section.actions')).toMatchObject([
+      { options: { key: 'subagents' }, component: SubagentsProgress },
+    ])
 
     const composerEntry = ctx.slots.entries('conversation.composer')
       .find(entry => entry.component === SubagentReadOnlyComposer)!

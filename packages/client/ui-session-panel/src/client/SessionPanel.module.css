@@ -49,12 +49,6 @@
   );
 }
 
-/* The dock probe lives in the aside, not the message flow. Crossing its
-   threshold must not change the inherited style of every message. */
-:global([data-slot='conversation.chat.flow']) {
-  --dsh-session-panel-reserve-room: initial;
-}
-
 /* While the Session shows its panel, the dock probe carries a mark, and
    the panel asks the Conversation body to keep the gutter that docks it:
    the three metrics above, 348px. Where the gutter is narrower, the body
@@ -100,8 +94,8 @@
   pointer-events: auto;
 }
 
-/* The panel box reads the scrollport's published heights in its own
-   max-height. Its sections read none of the lengths the Conversation
+/* The panel box reads the scrollport's published heights. Its sections
+   read none of the lengths the Conversation
    publishes, so they reset the heights and the end inset. */
 .panel > .section {
   --dsh-composer-height: initial;

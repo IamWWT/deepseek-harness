@@ -1,3 +1,4 @@
+import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted'
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import { mountWorkingDirectoryFixture } from './working-directory-fixture.ts'
 import { TestSessionQuery } from './test-session-query.ts'
@@ -255,6 +256,7 @@ describe('subagent cumulative admission limit', () => {
       const ctx = new Context()
       try {
         await mountWorkingDirectoryFixture(ctx)
+        await ctx.plugin(PersistedSessionDataService)
         if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
         await expect(ctx.plugin(SubagentRuntime, { maxTotalDescendants })).rejects.toThrow()
       } finally {

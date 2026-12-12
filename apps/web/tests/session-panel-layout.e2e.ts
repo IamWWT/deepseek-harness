@@ -56,7 +56,7 @@ interface PanelState {
   /** The scrollport's end inset and the padding it resolves to right now. */
   readonly inset: string
   readonly padding: string
-  readonly pinned: boolean
+  readonly reserved: boolean
   readonly presentation: string | null
   readonly motion: string | null
   readonly opacity: number | null
@@ -76,7 +76,7 @@ function panelState(page: Page): Promise<PanelState> {
       probe: probe.getBoundingClientRect().width,
       inset: scrollStyle.getPropertyValue('--dsh-chat-end-inset').trim(),
       padding: scrollStyle.paddingInlineEnd,
-      pinned: localStorage.getItem('dsh.sessionPanel.pinned') !== 'false',
+      reserved: probe.hasAttribute('data-session-panel-reserve'),
       presentation: panel?.dataset['sessionPanel'] ?? null,
       motion: panel?.dataset['sessionPanelMotion'] ?? null,
       opacity: panel === null ? null : Number(getComputedStyle(panel).opacity),
@@ -262,7 +262,8 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
   beforeAll(async () => {
     scaffold = await launchWebScaffold()
     await seedSession(scaffold, await readFile(FIXTURE, 'utf8'), SEED_ID)
-    browser = await chromium.launch()
+    const executablePath = process.env.DSH_PLAYWRIGHT_EXECUTABLE_PATH
+    browser = await chromium.launch(executablePath === undefined ? {} : { executablePath })
     page = await newPanelPage(browser)
     await page.emulateMedia({ reducedMotion: 'reduce' })
     tripwire = watchConsole(page)
@@ -827,7 +828,7 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     const toggle = motionPage.locator('[data-session-panel-toggle]')
     const resting = await panelState(motionPage)
     expect(resting).toMatchObject({
-      room: '1px', pinned: true, presentation: 'docked', motion: null, opacity: 1, expanded: 'true', inset: '176px', padding: '176px',
+      room: '1px', reserved: true, presentation: 'docked', motion: null, opacity: 1, expanded: 'true', inset: '176px', padding: '176px',
     })
     expect(resting.probe).toBeGreaterThanOrEqual(1)
 
@@ -920,19 +921,18 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     // The second press takes the docking preference back: the panel enters again and stays docked.
     await shows(motionPage, 'docked')
     await expect.poll(async () => (await panelState(motionPage)).motion).toBeNull()
-    expect(await panelState(motionPage)).toEqual({ ...resting, expanded: 'true', pinned: true, opacity: 1 })
+    expect(await panelState(motionPage)).toEqual(resting)
 
     // A single press still hides the panel and returns its room to the transcript, and the next press docks it again.
     await toggle.click()
     await shows(motionPage, null)
-    await expect.poll(async () => (await panelState(motionPage)).padding).toBe('0px')
-    expect(await panelState(motionPage)).toMatchObject({
-      inset: '0px', padding: '0px', pinned: false, presentation: null, opacity: null, expanded: 'false',
+    await expect.poll(() => panelState(motionPage)).toMatchObject({
+      inset: '0px', padding: '0px', reserved: false, presentation: null, opacity: null, expanded: 'false',
     })
     await toggle.click()
     await shows(motionPage, 'docked')
     await expect.poll(async () => (await panelState(motionPage)).motion).toBeNull()
-    expect(await panelState(motionPage)).toEqual({ ...resting, expanded: 'true', pinned: true, opacity: 1 })
+    expect(await panelState(motionPage)).toEqual(resting)
   })
 
   it('docks the panel where a fractional scrollport width leaves exactly enough room, and only then keeps the room free', async () => {
@@ -945,8 +945,8 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     /*
      * Test-only page style: an explicit Conversation body width leaves the scrollport a 1264.5px border box after its 2px
      * end margin, and Chromium's 5px scrollbar leaves a clientWidth of 1259.5px before DOM rounding; the clientWidth
-     * attribute reports 1260. Padding stays inside that border box, as in the docked product layout. The 880px column
-     * leaves 348px of reserve.
+     * attribute reports 1260. Padding stays inside that border box. While docked, the preferred 880px column
+     * gives up one pixel to keep its start inset and the full 348px end gutter.
      */
     await fractional.addStyleTag({ content: '[data-conversation-content]{flex:none !important;width:1266.5px !important}' })
     await expect.poll(() => fractional.evaluate(() => {
@@ -987,7 +987,7 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     expect(docked.unroundedClientWidth).toBeCloseTo(1259.5, 6)
     expect(docked.layerWidth).toBeCloseTo(1259.5, 6)
     expect(docked).toMatchObject({
-      reserveMax: '348px', inset: '316px', padding: '316px', room: '1px', presentation: 'docked', panelWidth: 300, opacity: 1, expanded: 'true',
+      reserveMax: '349px', inset: '315px', padding: '315px', room: '1px', presentation: 'docked', panelWidth: 300, opacity: 1, expanded: 'true',
     })
     expect(docked.probe).toBeGreaterThanOrEqual(1)
     // Hiding the panel gives that room back: no column stays reserved for a panel the reader hid.

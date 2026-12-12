@@ -10,7 +10,9 @@ import { subagentActivities, type SubagentCatalogInjected } from './SubagentCata
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
+import { SubagentsProgress, SubagentsSection } from './SubagentsSection.tsx'
 import { registerSidebarChat, subagentChatAddress } from './sidebar-chat/index.tsx'
+import { createSubagentsSectionStore } from './subagents-store.ts'
 import type {} from '@deepseek-ai/dsh-client-locale/client'
 import type {} from '@deepseek-ai/dsh-client-ui-chat/client'
 import type {} from '@deepseek-ai/dsh-client-ui-renderer/client'
@@ -56,14 +58,15 @@ function SubagentActivityIcon(): ReactNode {
 }
 
 /**
- * Client plugin body: register the breadcrumb switcher, the flat subagents
- * activity source and island icon, and the read-only composer.
+ * Register the breadcrumb switcher and panel tree, the activity source for
+ * the Session island, and the read-only composer.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-subagent: dictionaries')
   const t = ctx.locale.bind(NS)
-  // The Session panel provides the service; the entries below do not wait for it.
+  // Keep the activity feed for the Session island. The panel prefers the
+  // custom section registered under the same id.
   ctx.inject(['sessionPanelActivities'], (scope) => {
     scope.effect(() => scope.sessionPanelActivities.register({
       id: 'subagents',
@@ -157,6 +160,23 @@ export function apply(ctx: ClientContext): void {
       inject: catalogActions,
     }, SubagentHeaderLineage),
   )
+  ctx.slots.inject('conversation.session.panel.section', function* () {
+    yield ctx.slots.register({
+      name: 'conversation.session.panel.section',
+      id: 'subagents',
+      // After change requests (100), before sidechat (220) and shared tasks (250).
+      order: 200,
+      label: () => t('section.title'),
+      locale: NS,
+      store: createSubagentsSectionStore(),
+      inject: catalogActions,
+    }, SubagentsSection)
+    yield ctx.slots.register({
+      name: 'conversation.session.panel.section.actions',
+      key: 'subagents',
+      locale: NS,
+    }, SubagentsProgress)
+  })
   ctx.slots.inject(
     'conversation.composer',
     () => ctx.slots.register({
