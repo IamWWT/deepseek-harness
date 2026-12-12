@@ -395,7 +395,7 @@ describe('web e2e: agent teamwork panel', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
-  it('opens the flat subagent list and live read-only tasks in their own sections', async () => {
+  it('opens the subagent tree and live read-only tasks in their own sections', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-team-panel'))
     const projectionReads = vi.spyOn(scaffold.ctx.sessionController, 'projections')
     onTestFinished(() => { projectionReads.mockRestore() })
@@ -411,7 +411,7 @@ describe('web e2e: agent teamwork panel', () => {
     await page.locator('[data-session-panel]').waitFor({ state: 'detached' })
     expect(await toggle.evaluate(element => element === document.activeElement)).toBe(true)
     const action = await showSubagentsSection(page)
-    const member = action.locator('[data-activity-row]').filter({ hasText: /Researcher/u })
+    const member = action.getByRole('treeitem', { name: /Researcher/u })
     await member.waitFor()
     expect(await page.locator('[data-session-panel-activities="shared-tasks"]').count()).toBe(0)
     expect(await page.getByText('No shared tasks yet. Create them through the conversation.').count()).toBe(0)
@@ -422,7 +422,7 @@ describe('web e2e: agent teamwork panel', () => {
     expect(await action.getByRole('button', { name: 'New task' }).count()).toBe(0)
     expect(await action.getByRole('button', { name: /Refresh/u }).count()).toBe(0)
 
-    expect(await page.locator('[data-session-panel-activities="subagents"]').count()).toBe(1)
+    expect(await page.locator('[data-subagents-section]').count()).toBe(1)
     expect(await page.getByRole('button', { name: 'Task board', exact: true }).count()).toBe(0)
     const task = await scaffold.ctx.agentTeams.createTask(agent, {
       subject: 'Agent task', description: 'Created by the root agent', writeScopes: ['src/web'],
@@ -521,8 +521,8 @@ describe('web e2e: agent teamwork panel', () => {
     await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('false')
     await closeModelMenu(page)
     const section = await showSubagentsSection(page)
-    await section.locator('[data-activity-row]').filter({ hasText: /Researcher/u }).waitFor()
-    expect(await page.locator('[data-session-panel-activities="subagents"]').count()).toBe(1)
+    await section.getByRole('treeitem', { name: /Researcher/u }).waitFor()
+    expect(await page.locator('[data-subagents-section]').count()).toBe(1)
     expect(await page.locator('[data-session-panel-activities="shared-tasks"]').count()).toBe(0)
     await dismissSessionPanel(page)
     await openTeamSettings(page)
@@ -554,7 +554,7 @@ describe('web e2e: agent teamwork panel', () => {
       expect(await panel.getAttribute('data-session-panel')).toBe('overlay')
       expect(await trigger.getAttribute('aria-expanded')).toBe('true')
       const section = panel.locator(SUBAGENTS_SECTION)
-      await section.locator('[data-activity-row]').filter({ hasText: /Researcher/u }).waitFor()
+      await section.getByRole('treeitem', { name: /Researcher/u }).waitFor()
       await panel.locator('[data-session-panel-activities="shared-tasks"] [data-activity-item]').getByRole('button', { expanded: false }).waitFor()
       await trigger.click()
       await panel.waitFor({ state: 'detached' })
@@ -586,7 +586,7 @@ describe('web e2e: agent teamwork panel', () => {
               .every(([x, y]) => element.contains(document.elementFromPoint(x!, y!)))
         })).toBe(true)
       }
-      const row = section.locator('[data-activity-row]').filter({ hasText: /Researcher/u })
+      const row = section.getByRole('treeitem', { name: /Researcher/u })
       const primary = row.getByText(RESEARCHER_DESCRIPTION, { exact: true })
       expect(await row.getByRole('button').count()).toBe(0)
       // The row keeps one line at every width: the description clips, and the name shows in its hover card.
@@ -747,7 +747,7 @@ describe('web e2e: agent teamwork panel', () => {
           && element.scrollHeight > element.clientHeight)
         return scrollers.map(element => ({
           panel: element === panelElement,
-          hasSubagents: element.querySelector('[data-session-panel-activities="subagents"]') !== null,
+          hasSubagents: element.querySelector('[data-subagents-section]') !== null,
           hasBoard: element.querySelector('[data-session-panel-activities="shared-tasks"]') !== null,
           fitsWidth: element.scrollWidth <= element.clientWidth,
         }))

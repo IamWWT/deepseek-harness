@@ -310,7 +310,7 @@ export function SessionPanel({
         >
           {sections.map((section) => {
             const titleId = `${panelElementId(sessionId)}-${section.id}`
-            const items = section.kind === 'activity' ? (itemsByActivity?.get(section.id) ?? EMPTY_ITEMS) : EMPTY_ITEMS
+            const items = itemsByActivity?.get(section.id) ?? EMPTY_ITEMS
             if (section.kind === 'activity' && items.length === 0) return null
             const sectionCollapsed = collapsedSections[section.id] === true
             return (
@@ -336,7 +336,7 @@ export function SessionPanel({
                       <span className={css.title}>{section.label}</span>
                     </button>
                   </h2>
-                  {section.kind === 'activity' && (
+                  {items.length > 0 && (
                     <span className={css.badges} data-activity-badges="">
                       <span className={`${css.badge} ${css.badgeTotal}`} data-activity-badge="total">
                         <span aria-hidden="true">{items.length}</span>

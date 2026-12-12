@@ -235,10 +235,16 @@ describe('SessionPanel.module.css docking geometry', () => {
   })
 
   it('reads the published composer and viewport heights in the panel box only, resetting them below it', () => {
-    expect(declarationsOf('.panel').height)
-      .toBe('max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - 20px))')
+    expect(declarationsOf('.panel')).toMatchObject({
+      '--panel-start': '12px',
+      '--panel-end': '8px',
+      'inset-block-start': 'var(--panel-start)',
+      'block-size': 'max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--panel-start) - var(--panel-end)))',
+      '--dsh-scrollbar-track-margin': '0px',
+    })
     expect(declarationsOf(".panel[data-session-panel='overlay']")).toMatchObject({
-      height: 'auto',
+      'block-size': 'auto',
+      '--dsh-scrollbar-track-margin': '12px',
       'max-height': 'calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px)',
     })
     // The lengths the Conversation publishes for live layout, reset below the box that reads them.

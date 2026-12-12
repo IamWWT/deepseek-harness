@@ -347,6 +347,40 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     expect(tripwire.pageErrors).toEqual([])
   })
 
+  it('scrolls a tall docked panel across the full conversation height without moving the transcript', async () => {
+    await openSession()
+    await setGutter(DOCK_GUTTER + 100)
+    await shows(page, 'docked')
+    const panel = page.locator('[data-session-panel="docked"]')
+    await panel.evaluate((element) => {
+      const testContent = document.createElement('div')
+      testContent.style.blockSize = '150vh'
+      element.append(testContent)
+    })
+    const geometry = () => panel.evaluate((element) => {
+      const transcript = element.closest('[data-conversation-scroll]')!
+      const frame = transcript.getBoundingClientRect()
+      const box = element.getBoundingClientRect()
+      return {
+        topInset: box.top - frame.top,
+        bottomInset: frame.bottom - box.bottom,
+        trackMargin: getComputedStyle(element).getPropertyValue('--dsh-scrollbar-track-margin').trim(),
+        availableScroll: element.scrollHeight - element.clientHeight,
+        panelOffset: element.scrollTop,
+        transcriptOffset: transcript.scrollTop,
+      }
+    })
+    const before = await geometry()
+    expect(before.topInset).toBeCloseTo(12, 0)
+    expect(before.bottomInset).toBeCloseTo(8, 0)
+    expect(before.trackMargin).toBe('0px')
+    expect(before.availableScroll).toBeGreaterThan(0)
+    await panel.hover()
+    await page.mouse.wheel(0, 3000)
+    await expect.poll(async () => (await geometry()).panelOffset).toBe(before.availableScroll)
+    expect((await geometry()).transcriptOffset).toBe(before.transcriptOffset)
+  })
+
   it('narrows the transcript to keep docking, then falls back to an overlay at the width floor', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-panel-overlay'))
     await openSession()

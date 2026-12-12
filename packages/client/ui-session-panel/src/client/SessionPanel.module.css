@@ -60,8 +60,10 @@
 }
 
 .panel {
+  --panel-start: 12px;
+  --panel-end: 8px;
   position: absolute;
-  top: 12px;
+  inset-block-start: var(--panel-start);
   right: var(--panel-edge);
   box-sizing: border-box;
   width: clamp(
@@ -69,20 +71,18 @@
     calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge)),
     360px
   );
-  /* 下游（2026-12-11）：停靠面板拉满整段浏览器高度——从标题下方 12px 到滚动
-     视口底部留 8px，而非只包住内容、也不为输入框区提前收口。其余会话的面板
-     在右边，输入框在中间列，两者不重叠。 */
-  height: max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - 20px));
+  /* Use the whole conversation scrollport beside the composer. The aside's
+     own block size is zero, so size the panel from the published viewport. */
+  block-size: max(0px, calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--panel-start) - var(--panel-end)));
   overflow-y: auto;
   overscroll-behavior: contain;
   /* The bar has a place of its own: the content keeps its width whether or not
      the panel scrolls, and the end inset stays 8px. A transparent end border
-     over the panel's own background holds the bar 2px from the edge, as the
-     sidebar does, and the track margin keeps the thumb out of the rounded corners. */
+     over the panel's own background holds the bar 2px from the edge. */
   scrollbar-gutter: stable;
   --dsh-scrollbar-thumb: var(--dsw-alias-scrollbar-bg-l2);
   --dsh-scrollbar-thumb-hover: var(--dsw-alias-scrollbar-hover-l2);
-  --dsh-scrollbar-track-margin: 12px;
+  --dsh-scrollbar-track-margin: 0px;
   padding: 6px calc(8px - 2px - var(--dsh-scrollbar-width)) 6px 8px;
   border: 0;
   border-right: 2px solid transparent;
@@ -124,7 +124,8 @@
 .panel[data-session-panel='overlay'] {
   width: min(280px, calc(100% - 2 * var(--panel-edge)));
   /* 浮层压在正文与输入框上方，所以仍止于输入框上沿，不挡发送。 */
-  height: auto;
+  block-size: auto;
+  --dsh-scrollbar-track-margin: 12px;
   max-height: calc(var(--dsh-conversation-viewport-height, 100dvh) - var(--dsh-composer-height, 152px) - 24px);
   box-shadow: var(--dsw-elevation-prominent);
 }

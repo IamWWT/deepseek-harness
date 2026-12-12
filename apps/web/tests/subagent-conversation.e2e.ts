@@ -807,10 +807,11 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
       // Labels follow the in-memory Session; release follows the durability check.
       await expect.poll(() => scaffold.ctx.agents.get(childId), { timeout: 10_000 }).toBeUndefined()
       const after = await readPersistedEvents(scaffold, childId)
-      // Each cold save restores the child for maintenance, which records its ordinary resume marker first.
-      expect(after.slice(before.length).map(event => event.type))
-        .toEqual(['session/end-seed', 'model/selection', 'session/end-seed', 'model/selection'])
-      expect(after.at(-1)?.data).toEqual({
+      // Only model choices may be appended by these saves, apart from maintenance resume markers.
+      const changes = after.slice(before.length).filter(event => event.type !== 'session/end-seed')
+      expect(changes.map(event => event.type)).toEqual(['model/selection', 'model/selection'])
+      expect(changes[0]?.data).toMatchObject({ provider: 'deepseek-official', model: 'deepseek-v4-flash-vision-exp' })
+      expect(changes[1]?.data).toEqual({
         provider: 'deepseek-official', model: 'deepseek-v4-flash-vision-exp', reasoningEffort: 'max',
       })
       expect(scaffold.ctx.agentDefaultModel.currentSelection()).toEqual(defaults)
@@ -1040,20 +1041,23 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
     await page.getByRole('tree', { name: 'Sessions' })
       .getByRole('treeitem', { name: /Ask a research subagent to/ }).click()
     const rootSection = await showSubagentsSection(page)
-    await page.locator('[data-session-panel-section="shared-tasks"] [data-team-panel]')
-      .getByText('Root-only shared task', { exact: true }).waitFor()
+    const tasks = page.locator('[data-session-panel-activities="shared-tasks"]')
+    await tasks.getByText('Root-only shared task', { exact: true }).waitFor()
     const rootHeader = rootSection.getByRole('heading', { level: 2 }).locator('..')
-    expect(await rootHeader.textContent()).toBe('Subagents1 completed\u2002·\u20021 not running')
-    expect(await rootHeader.getByRole('button').count()).toBe(0)
-    const progress = await rootHeader.textContent()
+    const rootProgress = rootHeader.getByText('1 completed · 1 not running', { exact: true })
+    await rootProgress.waitFor()
+    expect(await rootHeader.getByRole('button', { name: 'Subagents', exact: true }).getAttribute('aria-expanded')).toBe('true')
+    const progress = await rootProgress.textContent()
     await rootSection.getByRole('treeitem', { name: new RegExp(NESTED_LABEL) }).waitFor()
-    expect(await rootHeader.textContent()).toBe(progress)
+    expect(await rootProgress.textContent()).toBe(progress)
     await page.getByRole('treeitem', { name: new RegExp(LABEL) }).getByText(LABEL, { exact: true }).click()
     const switcher = page.getByRole('button', { name: `Switch subagent: ${LABEL}`, exact: true })
+    await switcher.waitFor()
+    expect(await tasks.isVisible()).toBe(false)
     await switcher.click()
     const panel = page.locator('[data-subagent-panel]')
     await panel.getByRole('treeitem', { name: new RegExp(ONE_SHOT_LABEL) }).waitFor()
-    expect(await panel.locator('[data-team-panel]').count()).toBe(0)
+    expect(await panel.getByText('Root-only shared task', { exact: true }).count()).toBe(0)
     expect(await panel.evaluate(element => element.getBoundingClientRect().width)).toBe(360)
     expect(await panel.getByRole('heading').count()).toBe(0)
     expect(await switcher.textContent()).toBe(LABEL)
@@ -1104,7 +1108,7 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
       .toEqual(['fold member 5', 'fold member 4', 'fold member 3', 'fold member 2', 'fold member 1'])
     expect(await fold.textContent()).toBe('Show 3 more')
     // The title counts every member, shown or held back.
-    expect(await section.getByRole('heading', { level: 2 }).locator('..').textContent()).toBe('Subagents1 completed\u2002·\u20027 not running')
+    expect(await section.getByText('1 completed · 7 not running', { exact: true }).textContent()).toBe('1 completed\u2002·\u20027 not running')
     // The control follows the tree, at the row height, with its chevron under the state marks and its text under the names.
     expect(await section.getByRole('tree').locator('[data-session-panel-row="fold"]').count()).toBe(0)
     expect(await foldControlLayout(fold, rows.first(), '[class*="content"] > span'))

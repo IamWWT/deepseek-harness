@@ -563,8 +563,8 @@ async function bootPreview(site: Site, manifest: ImageManifest, browser: Browser
     expect(await preview.locator('[data-dockkit-tab-title]').allTextContents()).toEqual(['PREVIEW.md'])
 
     const subagents = (await showSessionPanel(page)).locator('[data-session-panel-section="subagents"]')
-    await subagents.locator('[data-activity-row]').filter({ hasText: /Review preview architecture/ }).waitFor()
-    await subagents.locator('[data-activity-row]').filter({ hasText: /Continue preview verification/ }).waitFor()
+    await subagents.getByRole('treeitem', { name: /Review preview architecture/ }).waitFor()
+    await subagents.getByRole('treeitem', { name: /Continue preview verification/ }).waitFor()
     await hideSessionPanel(page)
 
     // Auto-prefetch may already have published the page, and a pointer click can
