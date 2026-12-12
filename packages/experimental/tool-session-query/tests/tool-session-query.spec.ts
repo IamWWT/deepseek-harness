@@ -2009,8 +2009,8 @@ describe('bounded title reads', () => {
     FakeQuery.sessionSearch = () => Promise.resolve({ items: hits(35) })
     // A title only folds from a session the corpus can read, so both sides of
     // the boundary need one; the second proves a leak would be visible.
-    const inside = createSession(mounted.ctx, 'hit-1', '/work')
-    const outside = createSession(mounted.ctx, 'hit-31', '/work')
+    const inside = await createSession(mounted.ctx, 'hit-1', '/work')
+    const outside = await createSession(mounted.ctx, 'hit-31', '/work')
     FakeQuery.titles = new Map([
       [inside.id, 'strongest hit title'],
       [outside.id, 'must never be rendered'],
@@ -2045,7 +2045,7 @@ describe('bounded title reads', () => {
 
   it('leaves the single-title tools outside the bound', async () => {
     const mounted = await mount()
-    const target = createSession(mounted.ctx, 'beyond-window', '/work')
+    const target = await createSession(mounted.ctx, 'beyond-window', '/work')
     FakeQuery.titles = new Map([[target.id, 'the only title']])
 
     const trace = await mounted.call('session_trace', { session_id: target.id })
@@ -2078,9 +2078,9 @@ describe('unreadable sources and bounded lineage titles', () => {
 
   it('bounds lineage titles at thirty visible nodes and marks the truncation', async () => {
     const mounted = await mount()
-    const target = createSession(mounted.ctx, 'trace-root', '/work')
-    const children = Array.from({ length: 40 }, (_value, index) =>
-      createSession(mounted.ctx, `trace-child-${index + 1}`, '/work'))
+    const target = await createSession(mounted.ctx, 'trace-root', '/work')
+    const children = await Promise.all(Array.from({ length: 40 }, (_value, index) =>
+      createSession(mounted.ctx, `trace-child-${index + 1}`, '/work')))
     const [targetRecord] = await mounted.ctx.sessionQuery.filterSessions([{ kind: 'id', values: [target.id] }])
     if (targetRecord === undefined) throw new Error('expected the target record')
     vi.spyOn(mounted.ctx.sessionQuery, 'traceSession').mockResolvedValue({
@@ -2107,8 +2107,8 @@ describe('unreadable sources and bounded lineage titles', () => {
 
   it('renders a repeated visible node once and keeps its first rank', async () => {
     const mounted = await mount()
-    const root = createSession(mounted.ctx, 'dedupe-root', '/work')
-    const child = createSession(mounted.ctx, 'dedupe-child', '/work')
+    const root = await createSession(mounted.ctx, 'dedupe-root', '/work')
+    const child = await createSession(mounted.ctx, 'dedupe-child', '/work')
     const [targetRecord] = await mounted.ctx.sessionQuery.filterSessions([{ kind: 'id', values: [root.id] }])
     if (targetRecord === undefined) throw new Error('expected the target record')
     // The same session appears as a descendant twice (a diamond), so the rank
@@ -2130,8 +2130,8 @@ describe('unreadable sources and bounded lineage titles', () => {
 
   it('does not mark a lineage whose visible nodes fit the bound', async () => {
     const mounted = await mount()
-    const root = createSession(mounted.ctx, 'small-root', '/work')
-    const child = createSession(mounted.ctx, 'small-child', '/work')
+    const root = await createSession(mounted.ctx, 'small-root', '/work')
+    const child = await createSession(mounted.ctx, 'small-child', '/work')
 
     const body = text(await mounted.call('session_trace', { session_id: root.id }))
     expect(body).toContain('titlesTruncated: false | titles_read: 1')
@@ -2282,7 +2282,7 @@ describe('partial index warm-up rendering', () => {
 
   it('labels a budgeted event-search answer as partial in both shapes', async () => {
     const mounted = await mount()
-    const target = createSession(mounted.ctx, 'partial-events', '/work')
+    const target = await createSession(mounted.ctx, 'partial-events', '/work')
     FakeQuery.eventSearch = request => Promise.resolve({
       session: header(request.sessionId, '/work'),
       items: [eventHit(request.sessionId, SessionSeq(4))],
@@ -2305,7 +2305,7 @@ describe('partial index warm-up rendering', () => {
 
   it('passes the resolved index budget only to cross-session search', async () => {
     const mounted = await mount()
-    const target = createSession(mounted.ctx, 'budget-target', '/work')
+    const target = await createSession(mounted.ctx, 'budget-target', '/work')
 
     await mounted.call('session_search', { query: 'needle' })
     // The budget arrives as the time left in an absolute deadline, so assert the

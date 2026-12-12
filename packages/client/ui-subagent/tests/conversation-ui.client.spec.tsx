@@ -3,7 +3,8 @@ import { contextMenuHook, responsiveHooks, themeHooks } from '@deepseek-ai/dsh-c
 import { createDocumentPortal } from '@deepseek-ai/dsh-client-ui-renderer/src/client/document-portal.tsx'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
-import { allowAllAccess, makeTranslate, RemoteError, sessionSnapshot } from '@deepseek-ai/dsh-client-test-runtime'
+import { useState } from 'react'
+import { allowAllAccess, bindSnapshotSelector, makeTranslate, RemoteError, sessionSnapshot } from '@deepseek-ai/dsh-client-test-runtime'
 import type {
   SessionListState, SessionSummary, SessionSnapshot,
 } from '@deepseek-ai/dsh-api-session-controller/client'
@@ -15,7 +16,9 @@ import {
   CatalogTree, deriveCatalogs, levelPreparer, subagentActivities,
 } from '../src/client/SubagentCatalog.tsx'
 import { SubagentReadOnlyComposer } from '../src/client/SubagentReadOnlyComposer.tsx'
+import { createSubagentsSectionStore } from '../src/client/subagents-store.ts'
 import { en, zh } from '../src/client/locales.ts'
+import type { PanelDetailsProps, PanelFoldProps } from '@deepseek-ai/dsh-client-ui-session-panel/client'
 
 /** The renderer's portal into this test document, as a mounted Slot receives it. */
 const Portal = createDocumentPortal(document)
@@ -33,7 +36,10 @@ const CHILD = 'child' as SessionId
 const GRANDCHILD = 'grandchild' as SessionId
 const t: SubagentHeaderLineageProps['t'] = makeTranslate(zh)
 
-type HeaderCatalogProps = SubagentHeaderLineageProps & { dismissOverlay?: () => void }
+/** One Session's section store, as the registration mints it. */
+type SectionStore = ReturnType<ReturnType<typeof createSubagentsSectionStore>['create']>
+
+type HeaderCatalogProps = SubagentHeaderLineageProps & { dismissOverlay?: () => void; store?: SectionStore | undefined }
 
 type CatalogFixtureEntry<Entry = SubagentCatalogEntry> = Entry extends SubagentCatalogEntry
   ? Omit<Entry, 'createdAt'> & { activity: 'running' | 'inactive' }
@@ -178,38 +184,90 @@ function enableTooltips(): void {
 }
 
 /**
- * The two surfaces as the test harness composes them: the breadcrumb switcher
- * (child sessions, lineage slot) and the shared CatalogTree for direct checks.
+ * The two surfaces as the real page composes them: the breadcrumb switcher
+ * (child sessions, lineage slot) and the Session panel section listing the
+ * Session's own subagents. The section sees the same Session the lineage renders.
  */
-function HeaderCatalog(props: HeaderCatalogProps) {
+function HeaderCatalog({ store, ...props }: HeaderCatalogProps) {
   return (
     <>
       <SubagentHeaderLineage {...props} />
-      <Section {...props} sessionId={props.lineageSessionId} />
+      <Section {...props} sessionId={props.lineageSessionId} store={store} />
     </>
   )
 }
 
-/** Direct CatalogTree wrapper used by existing tree specs. */
-function Section({ dismissOverlay, ...props }: Omit<HeaderCatalogProps, 'lineageSessionId' | 'displayTitle'>) {
+/**
+ * The Session panel's Factories as these suites render them: the fold control as a button with its state, name, and
+ * label, and a row's details as one element per part in order. ui-session-panel's own suite owns their markup.
+ */
+function renderPanelFactory(name: string, input: object) {
+  if (name === 'conversation.session.panel.details') {
+    const { title, lines = [], status, facts = [] } = input as PanelDetailsProps
+    return (
+      <div data-session-panel-details="">
+        {title !== undefined && <div>{title}</div>}
+        {lines.map(line => <div key={line}>{line}</div>)}
+        {status !== undefined && <div data-state={status.state}>{status.label}</div>}
+        {facts.length > 0 && <div>{facts.map(fact => <span key={fact.kind} data-fact={fact.kind}>{fact.label}</span>)}</div>}
+      </div>
+    )
+  }
+  const fold = input as PanelFoldProps
+  return <button type="button" data-fold="" aria-expanded={fold.expanded} aria-label={fold.name} onClick={fold.onToggle}>{fold.label}</button>
+}
+
+/** Order a Session's direct subagents as the panel section does: running first by latest start, then by latest update. */
+function sectionOrder(entries: CatalogFixtureEntry[], summaries: Readonly<Record<SessionId, SessionSummary>>): CatalogFixtureEntry[] {
+  return entries
+    .map((entry) => {
+      const summary = summaries[entry.id]
+      const running = entry.activity === 'running'
+      const at = running
+        ? summary?.projectionValues?.subagentTiming?.active?.since ?? 1
+        : Math.max(summary?.updatedAt ?? 0, 1)
+      return { entry, running, at }
+    })
+    .sort((left, right) => Number(right.running) - Number(left.running) || right.at - left.at)
+    .map(row => row.entry)
+}
+
+/** The tree with its Session's fold store (a fresh one unless given) and fold control, without panel density. */
+function Section({ store, dismissOverlay, ...props }: Omit<HeaderCatalogProps, 'lineageSessionId' | 'displayTitle'>) {
+  const [own] = useState(() => store ?? createSubagentsSectionStore().create())
+  const [useStore] = useState(() => bindSnapshotSelector(own))
+  const unfolded = useStore(state => state.unfolded)
   const projections = props.useSessions(state => state.projectionsBySession)
   const summaries = props.useSessions(state => state.byId)
   const statuses = props.useSessionStatus(value => value)
   const catalogs = deriveCatalogs(projections, summaries, statuses)
   const catalog = catalogs[props.sessionId]
   if (catalog === undefined || (catalog.state !== 'error' && catalog.entries.length === 0)) return null
+  const ordered = sectionOrder(catalog.entries as CatalogFixtureEntry[], summaries)
+  const foldable = ordered.length > 6
+  const shown = { ...catalog, entries: (foldable && !unfolded ? ordered.slice(0, 5) : ordered) as typeof catalog.entries }
+  const label = unfolded ? props.t('list.less') : props.t('list.more', { count: ordered.length - 5 })
   return (
-    <CatalogTree
-      rootSessionId={props.sessionId}
-      catalog={catalog}
-      catalogs={catalogs}
-      summaries={summaries}
-      openChild={props.openChild}
-      openChildAside={props.openChildAside}
-      prepareLevel={levelPreparer(props.prepareCatalog)}
-      onOpened={dismissOverlay ?? vi.fn()}
-      t={props.t}
-    />
+    <>
+      <CatalogTree
+        rootSessionId={props.sessionId}
+        catalog={shown}
+        catalogs={catalogs}
+        summaries={summaries}
+        openChild={props.openChild}
+        openChildAside={props.openChildAside}
+        prepareLevel={levelPreparer(props.prepareCatalog)}
+        onOpened={dismissOverlay ?? vi.fn()}
+        closeOnNavigation={false}
+        t={props.t}
+      />
+      {foldable && renderPanelFactory('conversation.session.panel.fold', {
+        expanded: unfolded,
+        label,
+        name: props.t('list.foldName', { label }),
+        onToggle: () => { own.actions.unfoldedSet(!unfolded) },
+      })}
+    </>
   )
 }
 
@@ -1366,6 +1424,32 @@ describe('CatalogTree', () => {
   it.each(Object.entries({ zh, en }))('names the fold control with its visible text first in %s', (_locale, copy) => {
     for (const label of [copy['list.more'].replace('{count}', '3'), copy['list.less']]) {
       expect(copy['list.foldName'].replace('{label}', label).startsWith(label)).toBe(true)
+    }
+  })
+
+  it('projects flat direct subagents with live/settled timing, tokens, sortAt, click navigation, and static external rows', () => {
+    const opened: SubagentAddress[] = []
+    const openHandler = (address: SubagentAddress) => () => { opened.push(address) }
+    const runningId = 'run-1' as SessionId
+    const doneId = 'done-1' as SessionId
+    const idleId = 'idle-1' as SessionId
+    const interruptedId = 'interrupted-1' as SessionId
+    const extId = 'ext-1' as SessionId
+    const projections: SessionListState['projectionsBySession'] = {
+      [PARENT]: {
+        state: 'ready',
+        error: null,
+        values: {
+          subagentCatalog: [
+            { id: runningId, mode: 'continuable', label: 'Build feature', name: 'builder', createdAt: 10 },
+            { id: doneId, mode: 'one-shot', createdAt: 20 },
+            { id: idleId, mode: 'unknown', label: 'Paused', createdAt: 30 },
+            { id: interruptedId, mode: 'continuable', label: 'Interrupted', createdAt: 32 },
+            { id: 'missing' as SessionId, mode: 'one-shot', createdAt: 35 },
+            { id: extId, mode: 'external', label: 'External', createdAt: 40 },
+          ],
+        },
+      },
     }
     const summaries: SessionListState['byId'] = {
       [runningId]: {

@@ -84,7 +84,7 @@ async function setup(adapter: LlmAdapter) {
   owned.push(async () => { rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) })
   const persistenceFiber = await ctx.plugin(JsonlSessionPersistence, { root })
   owned.push(() => persistenceFiber.dispose())
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(TestSessionQuery)
   if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)

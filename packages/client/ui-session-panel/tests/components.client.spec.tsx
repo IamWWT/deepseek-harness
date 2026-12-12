@@ -106,7 +106,7 @@ describe('SessionPanelToggle', () => {
   }
 
   it('shows each source with ongoing work as its icon and count, in order, while the panel is hidden', () => {
-    const { props } = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 2)])
+    const { props } = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 2)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板 子智能体 3，后台任务 2' })
     expect(glyphs(button)).toEqual(['subagents', 'jobs'])
@@ -120,7 +120,7 @@ describe('SessionPanelToggle', () => {
   })
 
   it('shows the title of a source whose work runs alone and collapses a source with nothing ongoing', () => {
-    const { props } = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
+    const { props } = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板 子智能体 3' })
     expect(glyphs(button)).toEqual(['subagents'])
@@ -131,17 +131,17 @@ describe('SessionPanelToggle', () => {
   it('keeps the title of a collapsed part open unless another source has ongoing work, so the part opens and leaves in one piece', () => {
     /** Whether the title's own stretch is open inside its part. */
     const titleOpen = (title: string): boolean => !screen.getByText(title).parentElement!.hasAttribute('data-collapsed')
-    const idle = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 0), work('jobs', '后台任务', 0)])
+    const idle = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 0), work('jobs', '后台任务', 0)])
     const view = render(<SessionPanelToggle {...idle.props} />)
     expect([titleOpen('子智能体'), titleOpen('后台任务')]).toEqual([true, true])
-    const solo = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
+    const solo = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
     view.rerender(<SessionPanelToggle {...solo.props} />)
     // The part that would join another one opens without its title.
     expect([titleOpen('子智能体'), titleOpen('后台任务')]).toEqual([true, false])
   })
 
   it('shows a source that reports no number as its icon and title, or its icon beside another part', () => {
-    const solo = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 0)])
+    const solo = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 0)])
     const view = render(<SessionPanelToggle {...solo.props} />)
     const button = screen.getByRole('button', { name: '会话面板 终端' })
     expect(glyphs(button)).toEqual(['shell'])
@@ -152,13 +152,13 @@ describe('SessionPanelToggle', () => {
     const box = button.querySelector('[style*="--digits"]') as HTMLElement
     expect([box.textContent, box.style.getPropertyValue('--digits')]).toEqual(['', '0'])
     expect(glowing(button)).toBe(true)
-    const pair = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 2)])
+    const pair = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 2)])
     view.rerender(<SessionPanelToggle {...pair.props} />)
     expect(screen.getByRole('button', { name: '会话面板 终端，后台任务 2' })).toBe(button)
     expect(glyphs(button)).toEqual(['shell', 'jobs'])
     expect(shown(title)).toBe(false)
     // When either source stops, its count box stays empty instead of flashing a 0 while the part collapses.
-    const ended = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('shell', '终端', 0), work('jobs', '后台任务', 0)])
+    const ended = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端', 0), work('jobs', '后台任务', 0)])
     view.rerender(<SessionPanelToggle {...ended.props} />)
     expect(glyphs(button)).toEqual([])
     const boxes = [...button.querySelectorAll<HTMLElement>('[style*="--digits"]')]
@@ -166,13 +166,13 @@ describe('SessionPanelToggle', () => {
   })
 
   it('replaces a changed count, so its emphasis replays, and sizes the count by its digits', () => {
-    const first = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 9)])
+    const first = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 9)])
     const view = render(<SessionPanelToggle {...first.props} />)
     const nine = screen.getByText('9')
     expect(nine.parentElement?.style.getPropertyValue('--digits')).toBe('1')
     view.rerender(<SessionPanelToggle {...first.props} />)
     expect(screen.getByText('9')).toBe(nine)
-    const second = toggleProps(true, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 10)])
+    const second = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 10)])
     view.rerender(<SessionPanelToggle {...second.props} />)
     const ten = screen.getByText('10')
     expect(nine.isConnected).toBe(false)
@@ -231,9 +231,10 @@ describe('SessionPanelToggle', () => {
   })
 
   it('tells its indicators whether the panel shows', () => {
-    const { props, renderSlot } = toggleProps(false, { expanded: false, toggled: new Set(), overlay: null })
+    // Upstream renders ongoing work as keyed activity icons, not a panel indicator slot.
+    const { props, renderSlot } = toggleProps(false, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 1)])
     render(<SessionPanelToggle {...props} />)
-    expect(renderSlot).toHaveBeenCalledWith('conversation.session.panel.indicator', { panelShown: false })
+    expect(renderSlot).toHaveBeenCalledWith('conversation.session.panel.activity.icon', {}, expect.objectContaining({ entryKey: 'subagents' }))
   })
 
   it('shows its tooltip after 500ms of hover', () => {
@@ -255,7 +256,7 @@ describe('SessionPanelToggle', () => {
   })
 
   it('keeps only its glyph under the glow while unavailable and work runs', () => {
-    const { props } = toggleProps(undefined, { pinned: false, overlay: null }, vi.fn(), [work('subagents', '子智能体', 3)])
+    const { props } = toggleProps(undefined, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
@@ -963,7 +964,7 @@ describe('SessionPanel', () => {
     expect(teamNow.querySelector('[data-activity-fold]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开（后台任务）' }))
     expect(jobsNow.querySelectorAll('[data-activity-row]')).toHaveLength(7)
-    const hidden = panelProps(true, { pinned: false, overlay: null }, vi.fn(), manyItems)
+    const hidden = panelProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), manyItems)
     view.rerender(<SessionPanel {...hidden.props} useSections={selectorOf(sections)} />)
     expect(view.container.querySelector('[data-session-panel-section="jobs"]')).toBeNull()
     view.rerender(<SessionPanel {...crowded.props} useSections={selectorOf(sections)} />)

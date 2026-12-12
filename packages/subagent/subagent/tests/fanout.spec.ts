@@ -65,7 +65,7 @@ async function setup(adapter: LlmAdapter, options: { maxActiveSubagents?: number
     await persistenceFiber.dispose()
     rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   })
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop)
   await mountWorkingDirectoryFixture(ctx)
   if (ctx.get('sessionProjections') === undefined) await ctx.plugin(SessionProjectionRegistry)
   await liveConfig(ctx, SubagentRuntime,

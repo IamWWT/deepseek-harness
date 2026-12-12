@@ -1193,7 +1193,7 @@ describe('restored-session retirement', () => {
     expect(committedNames(h.session)).toEqual(['preset:a'])
 
     // The committed definition is durable; the registrant's own notice text is not.
-    const restored = createSession(SessionId('restored'), h.session.snapshotEvents())
+    const restored = await createSession(h.ctx, SessionId('restored'), h.session.snapshotEvents())
     expect(await h.commit(restored)).toEqual(['The earlier instructions from preset:a no longer apply.'])
     expect(committedNames(restored)).toEqual([])
   })
@@ -1203,11 +1203,11 @@ describe('restored-session retirement', () => {
     const key = { preset: 'a' }
     await mountPreset(h.ctx, key, 'Preset A retired.')
     expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
-    const restored = createSession(SessionId('restored-replay'), h.session.snapshotEvents())
+    const restored = await createSession(h.ctx, SessionId('restored-replay'), h.session.snapshotEvents())
     expect(await h.commit(restored)).toEqual(['The earlier instructions from preset:a no longer apply.'])
     expect(committedNames(restored)).toEqual([])
 
-    const replay = createSession(SessionId('replayed'), restored.snapshotEvents())
+    const replay = await createSession(h.ctx, SessionId('replayed'), restored.snapshotEvents())
     expect(await h.commit(replay)).toEqual([])
     expect(retiredSections(replay)).toEqual([{ name: 'preset:a', state: 'retired', noticeIndex: [0] }])
   })
@@ -1218,7 +1218,7 @@ describe('restored-session retirement', () => {
     await mountPreset(h.ctx, key, 'Preset A retired.')
     expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
 
-    const restored = createSession(SessionId('restored-visible'), h.session.snapshotEvents())
+    const restored = await createSession(h.ctx, SessionId('restored-visible'), h.session.snapshotEvents())
     expect(await h.commit(restored, { scope: key })).toEqual([])
     expect(committedNames(restored)).toEqual(['preset:a'])
   })
@@ -1231,7 +1231,7 @@ describe('restored-session retirement', () => {
 
     // Registered only after the log was captured, so the projection never recorded it.
     h.ctx.systemPrompt.section({ name: 'late', order: 2, text: 'Later instructions.' })
-    const restored = createSession(SessionId('restored-late'), seed)
+    const restored = await createSession(h.ctx, SessionId('restored-late'), seed)
     expect(await h.commit(restored)).toEqual(['Later instructions.'])
     expect(committedNames(restored)).toEqual(['policy', 'late'])
     expect(retiredSections(restored)).toEqual([])
@@ -1243,7 +1243,7 @@ describe('restored-session retirement', () => {
     await mountPreset(h.ctx, key, 'Preset A retired.')
     expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
 
-    const restored = createSession(SessionId('restored-rebuild'), h.session.snapshotEvents())
+    const restored = await createSession(h.ctx, SessionId('restored-rebuild'), h.session.snapshotEvents())
     expect((await rebuildCandidate(h.ctx, restored)).content).toEqual([])
 
     markCompaction(restored)
@@ -1263,7 +1263,7 @@ describe('restored-session retirement', () => {
     await mountPreset(h.ctx, key, 'Preset A retired.')
     expect(await h.commit(h.session, { scope: key })).toEqual(['Preset A instructions.'])
 
-    const restored = createSession(SessionId('restored-retry'), h.session.snapshotEvents())
+    const restored = await createSession(h.ctx, SessionId('restored-retry'), h.session.snapshotEvents())
     const assembly = await h.ctx.systemPrompt.assemble({ session: restored })
     expect(assembly.systemUpdates(false)).toHaveLength(1)
     expect(await h.commit(restored, {}, assembly)).toEqual(['The earlier instructions from preset:a no longer apply.'])
@@ -1283,13 +1283,17 @@ describe('restored-session retirement', () => {
     // A non-zero inherited cut is only valid on a seeded header.
     const seedHeader = (id: string) => ({ ...h.session.header, id: SessionId(id), isSeeded: inherited > 0 })
     const childId = `seed-cut-${cut}`
-    const child = Session.create(SessionId(childId), events, seedHeader(childId), SessionLogOffset(inherited))
+    const child = await createUnpublishedSession(h.ctx, {
+      id: SessionId(childId), seed: events, header: seedHeader(childId), inheritedEventCount: SessionLogOffset(inherited),
+    })
     expect(await h.commit(child)).toEqual(['The earlier instructions from preset:a no longer apply.'])
     expect(retiredSections(child)).toEqual([{ name: 'preset:a', state: 'retired', noticeIndex: [0] }])
 
     // The same seeded log keeps the name while its owner is still visible.
     const visibleId = `seed-cut-visible-${cut}`
-    const visible = Session.create(SessionId(visibleId), events, seedHeader(visibleId), SessionLogOffset(inherited))
+    const visible = await createUnpublishedSession(h.ctx, {
+      id: SessionId(visibleId), seed: events, header: seedHeader(visibleId), inheritedEventCount: SessionLogOffset(inherited),
+    })
     expect(await h.commit(visible, { scope: key })).toEqual([])
     expect(retiredSections(visible)).toEqual([])
   })

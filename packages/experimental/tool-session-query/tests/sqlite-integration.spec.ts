@@ -125,6 +125,7 @@ describe('tool-session-query with the real SQLite provider', () => {
     const ctx = new Context()
     contexts.push(ctx)
     await ctx.plugin(SessionStore)
+    await ctx.plugin(PersistedSessionDataService)
     await ctx.plugin(SessionProjectionRegistry)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(SystemPrompt)
@@ -159,7 +160,8 @@ describe('tool-session-query with the real SQLite provider', () => {
       await writer.close()
     }
 
-    const caller = ctx.sessions.create(brandString<SessionId>('paging-caller'), {
+    const caller = await createLiveSession(ctx, {
+      id: brandString<SessionId>('paging-caller'),
       meta: { createdAt: base + 10, cwd: '/work' },
     })
     caller.append('turn/start', { turn: 1 })
