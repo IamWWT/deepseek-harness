@@ -73,7 +73,6 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (enabled.has('list_agents')) registerListAgents(ctx)
   if (enabled.has('wait_agent')) registerWaitAgent(ctx)
   if (enabled.has('send_message')) registerSendMessage(ctx, scope)
-
   ctx.systemPrompt.context({
     name: 'subagent:identity',
     order: ctx.systemPrompt.getContextOrder('SUBAGENT_DELEGATION'),
@@ -121,6 +120,7 @@ export function apply(ctx: Context, config: Config = {}): void {
   if (!interrupt || !enabled.has('interrupt_agent')) return
   ctx.tools.register(defineTool({
     name: 'interrupt_agent',
+    host: 'independent',
     description:
       'Ask a subagent to stop its current work. This call returns without waiting for it to stop. '
       + 'You can continue a local subagent\'s conversation later with send_message. '
@@ -168,6 +168,7 @@ export function apply(ctx: Context, config: Config = {}): void {
 function registerSendMessage(ctx: Context, scope: ReportScope): void {
   ctx.tools.register(defineTool({
     name: 'send_message',
+    host: 'independent',
     description:
       'Send a message to an agent. A working agent receives it at its next step; an idle agent starts a new turn with it. '
       + 'Returns delivery confirmation.'

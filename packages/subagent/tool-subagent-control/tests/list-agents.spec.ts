@@ -66,7 +66,7 @@ async function setupWith(adapter: MockAdapter | GatedAdapter, options: { maxTota
   roots.push(root)
   await ctx.plugin(JsonlSessionPersistence, { root })
   await ctx.plugin(TestSessionQuery)
-  await ctx.plugin(AgentLoop, { agents: [] })
+  await ctx.plugin(AgentLoop, {})
   await mountWorkingDirectoryFixture(ctx)
   await ctx.plugin(SubagentRuntime,
     options.maxTotalDescendants === undefined ? {} : { maxTotalDescendants: options.maxTotalDescendants })
@@ -182,6 +182,7 @@ describe('list_agents', () => {
     expect(parameters.required ?? []).toEqual([])
     expect(schemas[0]?.description).toContain('You can message any other agent in the subagent tree')
     expect(ctx.tools.get('list_agents')?.isConcurrencySafe?.({})).toBe(true)
+    expect(ctx.tools.get('list_agents')?.host).toBe('independent')
   })
 
   it('renders the Lead when the tree has no children', async () => {
@@ -313,7 +314,7 @@ describe('list_agents', () => {
     const ctx = new Context()
     contexts.add(ctx)
     await mountAgentLoopTestDependencies(ctx)
-    await ctx.plugin(AgentLoop, { agents: [] })
+    await ctx.plugin(AgentLoop, {})
     await mountWorkingDirectoryFixture(ctx)
     await ctx.plugin(SubagentRuntime)
     const fiber = await ctx.plugin(tool)
