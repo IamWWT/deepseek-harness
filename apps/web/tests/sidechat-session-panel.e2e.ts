@@ -14,12 +14,13 @@ import {
   acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot, sessionPanelToggle, showSessionPanel } from './support.ts'
+import { newEnglishPage, saveFailureShot } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/sidechat-session-panel', import.meta.url))
 const SEED = fileURLToPath(new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', import.meta.url))
 const SIDECHAT = fileURLToPath(new URL('../../../packages/experimental/client-ui-sidechat', import.meta.url))
 const MODE = webSnapshotMode()
+const SESSION_FIXTURE = 'sidechat-session-panel'
 const TITLE = 'Release checklist'
 const SIDE_TITLE = 'Side conversation'
 const HOLD_PROVIDER = 'web-test-hold'
@@ -81,7 +82,7 @@ describe('web e2e: side conversations in the Session panel', () => {
       'sidechat session panel held adapter',
     )
     const workspace = await scaffold.ctx.workspaceRegistry.create(scaffold.workspaceCwd)
-    const id = await seedSession(scaffold, await readFile(SEED, 'utf8'), 'sidechat-session-panel')
+    const id = await seedSession(scaffold, await readFile(SEED, 'utf8'), SESSION_FIXTURE)
     await workspace.attachSession(id)
     await scaffold.ctx.sessionController.rename({ sessionId: id, title: TITLE })
     browser = await chromium.launch()
@@ -102,7 +103,10 @@ describe('web e2e: side conversations in the Session panel', () => {
 
   it('hides unused side tabs from the Session panel, silently archives them on close while reclaiming unrecorded numbers, and lists used ones across reload', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-sidechat-session-panel'))
-    const section = page.locator('[data-session-panel-activities="sidechat"]')
+    const panelSelector = `#dsh-session-panel-${SESSION_FIXTURE}`
+    const panel = page.locator(panelSelector)
+    const toggle = page.locator(`#dsh-session-panel-toggle-${SESSION_FIXTURE}`)
+    const section = panel.locator('[data-session-panel-activities="sidechat"]')
     const row = section.locator('[data-activity-row]')
       .filter({ has: page.locator('[data-activity-text]', { hasText: new RegExp(`^${SIDE_TITLE}$`) }) })
       .getByRole('button')
@@ -112,7 +116,7 @@ describe('web e2e: side conversations in the Session panel', () => {
     // The main composer excludes sidebar chats, which have their own composer once a side tab is open.
     const input = page.locator('[data-composer-input]:not([data-sidebar-chat] [data-composer-input])')
     await input.waitFor()
-    await showSessionPanel(page)
+    await panel.waitFor()
     expect(await section.count()).toBe(0)
     await input.fill('/side ')
     await input.press('Enter')
@@ -131,13 +135,13 @@ describe('web e2e: side conversations in the Session panel', () => {
 
     // Unused / draft-only side conversations stay out of both the Session panel and the left sidebar.
     await page.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click()
-    await showSessionPanel(page)
+    await panel.waitFor()
     expect(await section.count()).toBe(0)
     expect(await page.getByRole('treeitem').filter({ hasText: SIDE_TITLE }).count()).toBe(0)
 
     await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click()
-    await page.locator('[data-session-panel]').waitFor()
-    expect(await sessionPanelToggle(page).getAttribute('aria-expanded')).toBe('true')
+    await panel.waitFor()
+    expect(await toggle.getAttribute('aria-expanded')).toBe('true')
     const initialSideAgents = scaffold.ctx.agents.list().filter(agent => agent.session.header.origin === 'side')
     const [firstSideAgent, unusedSecondAgent] = initialSideAgents
     if (firstSideAgent === undefined || unusedSecondAgent === undefined) {
@@ -169,17 +173,19 @@ describe('web e2e: side conversations in the Session panel', () => {
 
     // Running a turn in the first side conversation records it on the source and lights the collapsed Header Session
     // island until the turn finishes; running a turn in the second records it too so both appear in recency order.
+    await toggle.click()
+    await panel.waitFor({ state: 'detached' })
     firstSideAgent.model.select({ provider: HOLD_PROVIDER, model: HOLD_MODEL })
     firstSideAgent.followup(createUserMessage({
       content: [{ type: 'text', text: 'Hold this side turn open.' }],
       source: { kind: 'user' },
     }))
     await expect.poll(() => adapter.activeCalls === 1 && firstSideAgent.status === 'running', { timeout: 15_000 }).toBe(true)
-    await page.getByRole('button', { name: 'Session panel Side conversations 1', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Session panel Side conversations 1', exact: true }).and(toggle).waitFor()
     await sideTab.locator('[data-state="ongoing"]').waitFor()
     adapter.release()
     await firstSideAgent.whenIdle()
-    await page.getByRole('button', { name: 'Session panel', exact: true }).waitFor()
+    await page.getByRole('button', { name: 'Session panel', exact: true }).and(toggle).waitFor()
     await sideTab.locator('svg[data-icon="dsw-icon-queue-outline-regular"]').waitFor()
 
     reusedSecondAgent.model.select({ provider: HOLD_PROVIDER, model: HOLD_MODEL })
@@ -190,10 +196,11 @@ describe('web e2e: side conversations in the Session panel', () => {
     await reusedSecondAgent.whenIdle()
 
     await page.getByRole('button', { name: 'Collapse right sidebar', exact: true }).click()
-    await showSessionPanel(page)
+    await toggle.click()
+    await panel.waitFor()
     await expect.poll(() => section.locator('[data-activity-row]').count()).toBe(2)
     await compareOrRefreshGolden(join(SNAPSHOT_DIR, 'panel.expected.md'),
-      await captureStableAria(page, '[data-session-panel-activities="sidechat"]', scaffold.workspaceCwd, { normalizeAge: true }), MODE)
+      await captureStableAria(page, `${panelSelector} [data-session-panel-activities="sidechat"]`, scaffold.workspaceCwd, { normalizeAge: true }), MODE)
 
     // Closing both used tabs leaves them unarchived so the Session panel still lists and reopens them after reload.
     await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click()
@@ -205,7 +212,7 @@ describe('web e2e: side conversations in the Session panel', () => {
     const warningStart = tripwire.warnings.length
     await page.reload({ waitUntil: 'load' })
     acknowledgeReloadConnectionLoss(tripwire, warningStart)
-    await showSessionPanel(page)
+    await panel.waitFor()
     await expect.poll(() => section.locator('[data-activity-row]').count()).toBe(2)
     await row.click()
     await sideTab.waitFor()
