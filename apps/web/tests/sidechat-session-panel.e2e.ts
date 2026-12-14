@@ -14,7 +14,7 @@ import {
   acknowledgeReloadConnectionLoss, assertFixtureInventory, captureStableAria, compareOrRefreshGolden,
   launchWebScaffold, seedSession, watchConsole, webSnapshotMode, type WebScaffold,
 } from './scaffold.ts'
-import { newEnglishPage, saveFailureShot, showSessionPanel } from './support.ts'
+import { newEnglishPage, saveFailureShot, sessionPanelToggle, showSessionPanel } from './support.ts'
 
 const SNAPSHOT_DIR = fileURLToPath(new URL('../../../snapshots/web/sidechat-session-panel', import.meta.url))
 const SEED = fileURLToPath(new URL('../../../snapshots/web/seeded-history/session.v3.jsonl', import.meta.url))
@@ -136,8 +136,8 @@ describe('web e2e: side conversations in the Session panel', () => {
     expect(await page.getByRole('treeitem').filter({ hasText: SIDE_TITLE }).count()).toBe(0)
 
     await page.getByRole('button', { name: 'Open right sidebar', exact: true }).click()
-    await page.locator('[data-session-panel]').waitFor({ state: 'detached' })
-    await page.getByRole('button', { name: 'Session panel', exact: true }).waitFor()
+    await page.locator('[data-session-panel]').waitFor()
+    expect(await sessionPanelToggle(page).getAttribute('aria-expanded')).toBe('true')
     const initialSideAgents = scaffold.ctx.agents.list().filter(agent => agent.session.header.origin === 'side')
     const [firstSideAgent, unusedSecondAgent] = initialSideAgents
     if (firstSideAgent === undefined || unusedSecondAgent === undefined) {

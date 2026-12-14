@@ -94,11 +94,9 @@ interface PanelMotion {
 
 /**
  * Decide the motion for a change in what the panel shows. The panel plays
- * its entrance or exit only when the reader's press shows or hides it: the
- * toggle, or a press that closes the overlay. A change in the room to dock
- * shows or hides the panel at once, as when a panel mounts and learns its
- * room, on a switch to another Session, or when the window resizes. Nothing
- * plays for a reader who asked for reduced motion.
+ * its entrance or exit when the header toggle changes visibility. Changes
+ * between docking and overlay take effect immediately. Nothing plays for a
+ * reader who asked for reduced motion.
  * @param motion - what the panel showed at its last render.
  * @param presentation - how the panel shows now.
  * @param fits - whether the panel has room to dock now.
