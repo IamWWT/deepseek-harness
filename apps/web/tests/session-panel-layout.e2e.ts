@@ -381,6 +381,23 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
     expect((await geometry()).transcriptOffset).toBe(before.transcriptOffset)
   })
 
+  it('keeps the panel beside the composer at fractional zoom down to the bottom of the window', async () => {
+    await openSession()
+    await setGutter(DOCK_GUTTER + 100)
+    const zoom = await page.addStyleTag({ content: 'html { zoom: 0.9 }' })
+    try {
+      await shows(page, 'docked')
+      await expect.poll(() => page.evaluate(() => {
+        const panel = document.querySelector('[data-session-panel="docked"]')?.getBoundingClientRect()
+        const card = document.querySelector('[data-composer-card]')?.getBoundingClientRect()
+        if (!panel || !card) return false
+        return panel.left > card.right && panel.bottom >= card.bottom && Math.abs(innerHeight - panel.bottom - 8 * 0.9) < 2
+      })).toBe(true)
+    } finally {
+      await zoom.evaluate(node => node.remove())
+    }
+  })
+
   it('narrows the transcript to keep docking, then falls back to an overlay at the width floor', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-session-panel-overlay'))
     await openSession()

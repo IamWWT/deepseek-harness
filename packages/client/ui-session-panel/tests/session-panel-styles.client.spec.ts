@@ -107,7 +107,7 @@ describe('SessionPanel.module.css docking geometry', () => {
     )
     const probe = declarationsOf('.dockProbe')
     expect(probe['width']).toBe(
-      'max(calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px),'
+      'max(round(down, var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px, 1px),'
       + ' var(--dsh-session-panel-reserve-room))',
     )
     expect(probe['max-width']).toBe('1px')
@@ -151,7 +151,7 @@ describe('SessionPanel.module.css docking geometry', () => {
     // probe keeps the registered initial 0px, and only the gutter term can then give it room.
     expect(MAIN_PROBE).toContain(":not([data-conversation-variant='embedded'])")
     expect(css.replace(/\s+/g, ' ')).toContain("@property --dsh-session-panel-reserve-room { syntax: '<length>'; inherits: false; initial-value: 0px; }")
-    const embeddedProbeWidth = (gutter: number): number => Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1, 0))
+    const embeddedProbeWidth = (gutter: number): number => Math.min(1, Math.max(0, Math.floor(gutter - clear - edge - minWidth + 1), 0))
     expect([embeddedProbeWidth(0), embeddedProbeWidth(347), embeddedProbeWidth(348), embeddedProbeWidth(1200)]).toEqual([0, 0, 1, 1])
   })
 
@@ -205,9 +205,9 @@ describe('SessionPanel.module.css docking geometry', () => {
   it('makes the probe 1px wide exactly from the gutter that holds the panel at its minimum width', () => {
     // The declarations above, evaluated: a width below 0 is used as 0, and max-width caps the probe at 1px.
     const probeWidth = (gutter: number, reserveMax = 0): number =>
-      Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1, reserveRoom(reserveMax)))
+      Math.min(1, Math.max(0, Math.floor(gutter - clear - edge - minWidth + 1), reserveRoom(reserveMax)))
     const dockedWidth = (gutter: number): number => Math.min(360, Math.max(minWidth, gutter - clear - edge))
-    expect([probeWidth(0), probeWidth(347), probeWidth(347.5), probeWidth(348), probeWidth(900)]).toEqual([0, 0, 0.5, 1, 1])
+    expect([probeWidth(0), probeWidth(347), probeWidth(347.5), probeWidth(348), probeWidth(900)]).toEqual([0, 0, 0, 1, 1])
     // At the first gutter that docks, the panel is at its minimum width and keeps both clearances.
     expect(dockedWidth(348)).toBe(minWidth)
     expect(348 - dockedWidth(348) - edge).toBe(clear)
@@ -216,7 +216,7 @@ describe('SessionPanel.module.css docking geometry', () => {
 
   it('gives the probe room as well from the largest end reserve that covers the gutter, whatever the gutter is', () => {
     const probeWidth = (gutter: number, reserveMax: number): number =>
-      Math.min(1, Math.max(0, gutter - clear - edge - minWidth + 1, reserveRoom(reserveMax)))
+      Math.min(1, Math.max(0, Math.floor(gutter - clear - edge - minWidth + 1), reserveRoom(reserveMax)))
     // A 260px gutter holds no panel, and the transcript can leave 348px: room. This term is a step at 348px, as the
     // body's end inset is, so the probe has room exactly where the body makes it.
     expect([probeWidth(260, 347), probeWidth(260, 347.96), probeWidth(260, 348), probeWidth(260, 900)]).toEqual([0, 0, 1, 1])

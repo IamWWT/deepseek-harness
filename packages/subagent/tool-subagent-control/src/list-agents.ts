@@ -49,7 +49,7 @@ interface ListAgentsEntry extends Partial<ListAgentsActivity> {
   readonly name: string
   readonly status: ListAgentsStatus
   readonly description?: string
-  /** Children this member admitted in this process; absent when it is not resident. */
+  /** Direct seats occupied by this member; absent when it is not resident. */
   readonly created?: number
 }
 
@@ -190,11 +190,9 @@ export function registerListAgents(ctx: Context): ToolDefinition {
     description:
       'List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. '
       + 'Shared capacity reports running/limit; do not spawn more agents when capacity is limited. '
-      + 'When a cumulative cap is configured, the report also carries your own budget: created counts every child you '
-      + 'admitted in this process — settled and failed ones stay counted, because settling returns no budget — and '
-      + 'totalLimit is the configured cap. A loaded member\'s row carries its own created count, so you can see how much '
-      + 'of a collaborator\'s budget is already spent. When created reaches totalLimit you cannot delegate again until '
-      + 'the process restarts; ask the user instead of retrying. '
+      + 'created/totalLimit counts your direct seats; treeCreated/treeLimit counts all descendant seats except the root. '
+      + 'Published seats stay occupied even after settlement or failure. Persisted catalog entries count after restart. '
+      + 'At either cap, reuse a compatible existing agent with send_message instead of creating another. '
       + 'Each row carries a name, a status, an optional description, and — for members loaded in this process — live '
       + 'progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens '
       + 'spent, messages queued for its next step, and what it is doing — the newest tool call, whether that call is '

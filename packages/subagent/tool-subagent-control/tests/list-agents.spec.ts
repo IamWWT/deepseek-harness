@@ -296,6 +296,8 @@ describe('list_agents', () => {
     // so its inactive status must not send the model looking for a result.
     expect(schema?.description).toContain('While you remain active, you will be notified when a direct child finishes')
     expect(schema?.description).toContain('inactive means no turn is executing')
+    expect(schema?.description).toContain('Persisted catalog entries count after restart')
+    expect(schema?.description).toContain('reuse a compatible existing agent with send_message')
     // The enum is the closed vocabulary the model renders, so pin it rather than
     // scanning prose that legitimately reads "not to poll for completion".
     expect(ctx.tools.get('list_agents')?.output.schema.properties?.agents?.items?.properties?.status?.enum)

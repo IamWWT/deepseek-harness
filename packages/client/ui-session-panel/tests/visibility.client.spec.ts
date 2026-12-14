@@ -79,17 +79,18 @@ describe('presentationOf', () => {
 })
 
 describe('SessionPanelState dock probes', () => {
-  it('enters an attached probe without room and gives it room from 1px of width', () => {
+  it('decodes a one-pixel dock probe even under fractional browser zoom', () => {
     const state = new SessionPanelState()
     expect(state.probes.getSnapshot().size).toBe(0)
     const probe = probeOf(state, A)
     expect(state.probes.getSnapshot().get(probe.id)).toBe(false)
     expect(state.dockable.getSnapshot().get(A)).toBe(false)
-    // Within a pixel below the gutter that docks the panel the probe is narrower than 1px.
+    // Do not round a half-width reading up to a full dock signal.
     probe.resize(0.5)
     expect(state.probes.getSnapshot().get(probe.id)).toBe(false)
-    probe.resize(1)
+    probe.resize(0.984375)
     expect(state.probes.getSnapshot().get(probe.id)).toBe(true)
+    probe.resize(1)
     expect(state.dockable.getSnapshot().get(A)).toBe(true)
     probe.resize(0)
     expect(state.probes.getSnapshot().get(probe.id)).toBe(false)

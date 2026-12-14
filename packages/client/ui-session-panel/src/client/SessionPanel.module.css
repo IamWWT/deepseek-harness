@@ -146,7 +146,7 @@
   top: 0;
   right: 0;
   width: max(
-    calc(var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px),
+    round(down, var(--dsh-chat-aside-gutter, 0px) - var(--panel-clear) - var(--panel-edge) - var(--panel-min-width) + 1px, 1px),
     var(--dsh-session-panel-reserve-room)
   );
   max-width: 1px;

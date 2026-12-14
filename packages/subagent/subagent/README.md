@@ -61,9 +61,9 @@ At capacity, creation or cold resume rejects with `ACTIVATION_LIMIT_REACHED` (br
 <a id="cumulative-admission-limit"></a>
 ### Cumulative admission limit
 
-Set `maxTotalDescendants` on the host plugin to cap how many children one parent may create over the life of this process. It is absent by default, which leaves creation unlimited; a configured value is a positive safe integer. Every admitted creation spends one place, including children that later settle or fail, and nothing returns it: waiting for a child frees no cumulative room. The count is per direct creator, the same edge `maxChildren` observes, so each parent holds its own lifetime budget.
+Each parent may create up to `maxTotalDescendants` direct children. The whole tree may have up to `maxTreeDescendants` descendants, excluding the root. A direct cap of 3 implies a tree cap of 9 unless overridden. Published children retain seats after settlement or failure. An unpublished failed startup releases its reservation.
 
-A cold resume is an admission too. It spends no place — that child's creation already did — but an exhausted creator refuses it. The counter is process-local, so a restart starts every parent at zero. Raising the cap admits more children immediately; lowering it refuses further admissions until the used total is below the limit. At the cap, creation and cold resume reject with `TOTAL_LIMIT`, thrown as `SubagentTotalLimitError`; a browser prompt receives `subagent/delivery-unavailable`.
+The manager restores occupied local seats from the durable catalog. At either cap, creating a new seat fails with `TOTAL_LIMIT`. Messaging or resuming an existing child uses its seat and remains subject to live capacity and access checks.
 
 ### Local and external children
 
@@ -275,7 +275,7 @@ These limits define when the seam is a poor fit or needs special operational car
 - **Wake gap during cancellation convergence** — a follow-up accepted after an interrupt signal but before the Agent becomes idle stays queued until another waking send.
 - **Parked input retains an Activation** — queued input, including input returned after a failed or stopped pre-step, keeps an idle child and its live ancestors resident until a waking delivery claims it, a queue mutation removes it, or manager teardown discards it. Host completion joins active work, pending child creation, and resource cleanup. A subtree containing only idle parked inboxes can remain resident after host completion.
 - **Process-local residency** — the Activation inbox and ownership graph do not coordinate two harness processes; concurrent access to one persistence store needs a durable mailbox and cross-process lease protocol.
-- **Cumulative admission resets on restart** — `maxTotalDescendants` counts the children this process admitted and stores no per-child identity: a restart or a second harness process starts every parent at zero, and a creator that reached its cap refuses a cold resume even of a child it already counted.
+- **Catalog scope** — the restored seat count covers persisted local children. External executions without a durable catalog entry cannot be reconstructed after restart.
 - **No replay of accepted-but-unlogged messages** — a crash can lose an accepted prompt that never reached the child's session log; the lost message is not replayed automatically.
 - **Lifecycle events are observe-only** — a run-affecting `subagent/end` continuation or decision API waits for a concrete consumer.
 

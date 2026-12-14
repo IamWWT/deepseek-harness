@@ -65,7 +65,7 @@ export class SessionPanelState {
   /**
    * Create the element-ref lifecycle of one mounted panel's dock probe.
    * Attaching the element enters the probe without room and observes its
-   * size; a probe at least 1px wide has room. Detaching stops the
+   * binary width, allowing fractional zoom rounding. Detaching stops the
    * observation and withdraws the probe. Without `ResizeObserver` the probe
    * stays without room, so the panel shows only as an overlay.
    * @param sessionId - Session the panel's Chat View shows.
@@ -102,7 +102,9 @@ export class SessionPanelState {
   private attach(sessionId: SessionId, probe: string, element: HTMLElement): () => void {
     this.report(sessionId, probe, false)
     const measure: ResizeObserverCallback = (entries) => {
-      for (const entry of entries) this.report(sessionId, probe, entry.contentRect.width >= 1)
+      // The CSS probe encodes zero or one. At 90% browser zoom Chromium reports
+      // a 1px probe as 0.984375px. Decode the signal at its midpoint.
+      for (const entry of entries) this.report(sessionId, probe, entry.contentRect.width > 0.5)
     }
     const observer = typeof ResizeObserver === 'undefined' ? undefined : new ResizeObserver(measure)
     observer?.observe(element)
