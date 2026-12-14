@@ -141,6 +141,8 @@ export type SubagentInterruptAuthority =
 
 /** Options for one model-authored message within a subagent tree. */
 export interface SubagentSendMessageOptions {
+  /** Replace prior model context when assigning a fresh task to an idle direct child. */
+  readonly isreset?: boolean
   /** Caller cancellation, owning the operation only until inbox acceptance. */
   readonly signal: AbortSignal
 }

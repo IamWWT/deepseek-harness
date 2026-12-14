@@ -11,6 +11,7 @@
  */
 
 import type { Context } from '@deepseek-ai/cordis'
+import type {} from '@deepseek-ai/dsh-token-meter'
 import { defineTool, ToolContextUnavailableError } from '@deepseek-ai/dsh-tools'
 import type { ToolDefinition } from '@deepseek-ai/dsh-tools'
 import type { Agent } from '@deepseek-ai/dsh-agent'
@@ -24,6 +25,9 @@ type ListAgentsStatus = 'running' | 'inactive' | 'corrupt' | 'unsupported' | 'un
 
 /** Live progress of one loaded tree member; every field is independently absent. */
 interface ListAgentsActivity {
+  readonly usedTokens?: number
+  readonly contextWindow?: number
+  readonly contextPercent?: number
   /** Accumulated turn time in milliseconds; the open turn counts up to this read. */
   readonly elapsedMs?: number
   /** Latest turn number recorded by the member; absent before its first turn. */
@@ -58,6 +62,13 @@ function statusOf(agents: { get(id: SessionId): Agent | undefined }, id: Session
   return agents.get(id)?.status === 'running' ? 'running' : 'inactive'
 }
 
+export function pressureOf(pressure?: { projectedTokens?: number; pressureTokens?: number; contextWindow?: number }): ListAgentsActivity {
+  const usedTokens = pressure?.projectedTokens ?? pressure?.pressureTokens
+  const contextWindow = pressure?.contextWindow
+  if (usedTokens === undefined || contextWindow === undefined || contextWindow <= 0) return {}
+  return { usedTokens, contextWindow, contextPercent: Math.ceil(usedTokens * 1000 / contextWindow) / 10 }
+}
+
 /**
  * Fold one loaded member's progress from live process state and its own
  * Session projections.
@@ -77,10 +88,15 @@ async function probeActivity(
 ): Promise<ListAgentsActivity | undefined> {
   const query = ctx.get('sessionQuery')
   const agent = ctx.agents.get(id)
-  // A member without a live Agent would need a cold restore; this call stays
-  // read-only and cheap by reporting only its durable status instead.
-  if (query === undefined || agent === undefined) return undefined
   try {
+    // Cold children use only their persisted projection cache. Never restore a log to measure it.
+    if (agent === undefined) {
+      const stored = await ctx.get('sessionPersistence')?.stat(id, { signal })
+      if (!stored || stored.header.id !== id) return undefined
+      const cached = await ctx.sessionProjections.getProjectionsFromCache(stored.header, ['contextPressure'])
+      return pressureOf(cached?.values.contextPressure)
+    }
+    if (query === undefined) return undefined
     // Turn and step positions belong to the Agent registry's own projection
     // handle, which is not part of the summary projection map.
     const boundary = ctx.agents.turnBoundaryOf(agent.session)
@@ -103,6 +119,7 @@ async function probeActivity(
     // turn number carries no information, so it stays out of the payload
     // instead of padding every idle row.
     return {
+      ...pressureOf(values?.contextPressure),
       ...elapsedMs === undefined || elapsedMs <= 0 ? {} : { elapsedMs },
       ...boundary.lastTurn <= 0
         ? {}
@@ -172,6 +189,10 @@ function describeActivity(entry: ListAgentsEntry): string {
     parts.push(`turn ${entry.turn}${entry.completed === false ? ' failed' : entry.completed === true ? ' done' : ''}`)
   }
   if (entry.tokens !== undefined) parts.push(`${formatTokens(entry.tokens)} tok`)
+  if (entry.contextPercent !== undefined) {
+    parts.push(`context ${entry.usedTokens}/${entry.contextWindow} (${entry.contextPercent}%)`)
+    if (entry.contextPercent > 35) parts.push('new task: reset idle direct child (isreset=true); related: compact or hand off')
+  }
   if (entry.pending !== undefined) parts.push(`${entry.pending} queued`)
   if (entry.tool !== undefined) parts.push(`${entry.toolRunning === true ? 'running' : 'last tool'} ${entry.tool}`)
   if (entry.note !== undefined) parts.push(`“${entry.note}”`)
@@ -237,6 +258,9 @@ export function registerListAgents(ctx: Context): ToolDefinition {
                 turn: { type: 'integer' },
                 stepOpen: { type: 'boolean' },
                 tokens: { type: 'integer' },
+                usedTokens: { type: 'integer' },
+                contextWindow: { type: 'integer' },
+                contextPercent: { type: 'number' },
                 pending: { type: 'integer' },
                 completed: { type: 'boolean' },
                 created: { type: 'integer' },

@@ -525,3 +525,14 @@ describe('list_agents', () => {
     expect(text(uncapped)).not.toContain('Subagent budget:')
   })
 })
+
+describe('list_agents context pressure', () => {
+  it('distinguishes the current projection from cumulative usage and missing values', async () => {
+    const { pressureOf } = await import('../src/list-agents.ts')
+    expect(pressureOf({ pressureTokens: 5100, projectedTokens: 3500, contextWindow: 10000 }))
+      .toEqual({ usedTokens: 3500, contextWindow: 10000, contextPercent: 35 })
+    expect(pressureOf({ pressureTokens: 3501, contextWindow: 10000 }).contextPercent).toBeGreaterThan(35)
+    expect(pressureOf({ contextWindow: 10000 })).toEqual({})
+    expect(pressureOf({ pressureTokens: 12, contextWindow: 0 })).toEqual({})
+  })
+})

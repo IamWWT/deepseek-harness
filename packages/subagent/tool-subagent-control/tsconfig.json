@@ -37,6 +37,9 @@
     },
     {
       "path": "../../team/agent-team"
+    },
+    {
+      "path": "../../llm/token-meter"
     }
   ]
 }

@@ -123,7 +123,7 @@ describe('dsh-tool-subagent-control', () => {
     expect(schemas).toHaveLength(1)
     expect(ctx.tools.get('send_message')?.host).toBe('independent')
     const props = (schemas[0]!.parameters as { properties?: Record<string, unknown> }).properties ?? {}
-    expect(Object.keys(props).sort()).toEqual(['agent', 'message'])
+    expect(Object.keys(props).sort()).toEqual(['agent', 'isreset', 'message'])
     // The continuable path has no Task, so the schema must not promise one.
     expect(schemas[0]!.description).not.toContain('job_output')
     expect(schemas[0]!.description).not.toContain('job id')

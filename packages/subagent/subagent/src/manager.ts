@@ -56,6 +56,7 @@ import type { Activation, ActivationResource, LocalActivation } from './activati
 
 /** Inputs shared by model steering and human prompt delivery. */
 type ChildDeliveryOptions = {
+  readonly resetBy?: SessionId
   readonly delivery: SubagentDelivery
   readonly source: MessageSource
   readonly signal: AbortSignal
@@ -652,6 +653,7 @@ export class SubagentManager {
     const activation = this.resident.get(sender.id)
     return this.deliverToMember(root, targetId, [...message.content], {
       signal: options.signal, delivery: 'steer', source: message.source,
+      ...options.isreset === true ? { resetBy: sender.id } : {},
       authorize: () => { this.assertAdmitting(sender) },
       onAccepted: () => {
         if (activation?.kind === 'local' && activation.ancestors.at(-1) === targetId) {
@@ -1657,6 +1659,7 @@ export class SubagentManager {
       options.signal.throwIfAborted()
       const result = await this.locks.run(childId, async () => {
         if (childId === root.id) {
+          if (options.resetBy !== undefined) throw new SubagentError('cannot reset the root', 'UNAUTHORIZED')
           if (contentHasImage(content)) await this.assertImageCapable(root, options.signal)
           options.signal.throwIfAborted()
           options.authorize?.()
@@ -1807,6 +1810,34 @@ export class SubagentManager {
     }
   }
 
+  /** Snapshot the replaceable surface under the child lock. Preserve its system head and durable event log. */
+  private prepareReset(activation: Activation, parentId: SessionId, source: MessageSource): () => void {
+    if (activation.ancestors.at(-1) !== parentId) {
+      throw new SubagentError('only a direct parent may reset a child', 'UNAUTHORIZED')
+    }
+    const { agent } = requireLocalActivation(activation).handle
+    const { session, inbox } = agent
+    const boundary = this.ctx.agents.turnBoundaryOf(session)
+    if (agent.status !== 'idle' || inbox.nextTurn.length > 0 || inbox.nextStep.length > 0
+      || boundary.openTurnStartSeq !== null || boundary.lastStepBoundary?.kind === 'start'
+      || this.liveDescendantsOf(agent.id) > 0) {
+      throw new SubagentError('reset requires an idle child with no queued work or live descendants', 'INPUT_CLOSED')
+    }
+    const nodes = [...session.surface.nodes]
+    const head = nodes[0]
+    if (head !== undefined && session.eventAt(head)?.type === 'system/message') nodes.shift()
+    const startSeq = nodes[0]
+    const endSeq = nodes.at(-1)
+    const marker = createUserMessage({ content: [{ type: 'text', text: 'Context reset by parent. Begin the new assignment.' }], source })
+    return () => {
+      if (startSeq === undefined || endSeq === undefined) return
+      session.append('user/message', marker, {
+        surfaceOp: { op: 'replace', startSeq, endSeq },
+        sourceEventSeqs: nodes,
+      })
+    }
+  }
+
   /** Build and submit one message across the final synchronous admission cutoff. */
   private submitAdmitted(
     activation: Activation,
@@ -1819,7 +1850,10 @@ export class SubagentManager {
     options.authorize?.()
     this.assertAdmitting(parent)
     try {
+      const reset = options.resetBy === undefined ? undefined : this.prepareReset(activation, options.resetBy, options.source)
       this.deliver(activation, message, options.delivery)
+      // Inbox admission is synchronous. Replace only after acceptance and before the driver can claim the task.
+      reset?.()
     } finally {
       this.wake(activation)
     }

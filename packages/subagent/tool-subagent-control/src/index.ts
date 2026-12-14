@@ -182,6 +182,10 @@ function registerSendMessage(ctx: Context, scope: ReportScope): void {
           : 'The name of another agent in your subagent tree, as shown by list_agents; "parent" is reserved for your '
             + 'direct creator and "lead" for the root.',
       },
+      isreset: {
+        oneOf: [{ type: 'boolean' }, { type: 'integer', enum: [0, 1] }],
+        description: 'True or 1 clears previous context of an idle direct child before its next task. Above 35% use reset for unrelated work. For related work compact first or include a full handoff. Omit to continue.',
+      },
       message: {
         type: 'string',
         required: true,
@@ -226,7 +230,10 @@ function registerSendMessage(ctx: Context, scope: ReportScope): void {
       })
       if (violation !== undefined) throw new SubagentError(violation, 'UNAUTHORIZED')
       const message: ContentBlock[] = [{ type: 'text', text: args.message }]
-      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, { signal: exec.signal })
+      const messageId = await ctx.subagents.sendMessage(sender, targetId, message, {
+        signal: exec.signal,
+        ...args.isreset === true || args.isreset === 1 ? { isreset: true } : {},
+      })
       return { messageId }
     },
   }))

@@ -129,6 +129,31 @@ function textOf(event: SessionEvent<'user/message'>): string {
 }
 
 describe('subagent sibling messages', () => {
+  it('resets an idle child on reuse without losing its seat or erasing stored messages', async () => {
+    const { ctx, parent, adapter } = await setup({ old: [textResponse('prior reply')], fresh: [textResponse('done')] })
+    const id = await start(ctx, parent, 'old')
+    await settled(ctx, id)
+    await ctx.subagents.sendMessage(parent, id, [{ type: 'text', text: 'TASK:fresh' }], { signal, isreset: true })
+    const messages = await storedUserMessages(ctx, id)
+    expect(JSON.stringify(messages)).toContain('TASK:old')
+    const request = JSON.stringify(adapter.routed.at(-1)?.messages)
+    expect(request).toContain('TASK:fresh')
+    expect(request).not.toContain('prior reply')
+    expect(request).not.toContain('TASK:old')
+    expect(await listChildren(ctx, parent.id)).toHaveLength(1)
+  })
+
+  it('rejects reset of a running child, sibling or root', async () => {
+    const { ctx, parent } = await setup({ a: ['hang'], b: ['hang'] })
+    const a = await running(ctx, await start(ctx, parent, 'a'))
+    const b = await running(ctx, await start(ctx, parent, 'b'))
+    const content = [{ type: 'text' as const, text: 'new job' }]
+    const options = { signal, isreset: true }
+    await expect(ctx.subagents.sendMessage(parent, b.id, content, options)).rejects.toMatchObject({ code: 'INPUT_CLOSED' })
+    await expect(ctx.subagents.sendMessage(a, b.id, content, options)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+    await expect(ctx.subagents.sendMessage(a, parent.id, content, options)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
+  })
+
   it('keeps duplicate descriptions as display text and names siblings uniquely', async () => {
     const { ctx, parent } = await setup({ a: ['hang'], b: [textResponse('done'), textResponse('resumed')] })
     const a = await start(ctx, parent, 'a')
