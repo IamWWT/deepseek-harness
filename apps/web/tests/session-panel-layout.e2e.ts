@@ -394,7 +394,7 @@ describe.skipIf(MODE === 'record')('web e2e: Session panel layout', () => {
         return panel.left > card.right && panel.bottom >= card.bottom && Math.abs(innerHeight - panel.bottom - 8 * 0.9) < 2
       })).toBe(true)
     } finally {
-      await zoom.evaluate(node => node.remove())
+      await zoom.evaluate(node => node.parentNode?.removeChild(node))
     }
   })
 

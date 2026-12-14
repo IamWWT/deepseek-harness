@@ -188,7 +188,7 @@ function canExpandCatalog(entry: SubagentCatalogSnapshot['entries'][number], cat
  * @param entry - catalog entry.
  * @returns the entry's display name.
  */
-export function entryName(entry: SubagentCatalogSnapshot['entries'][number]): string {
+export function entryName(entry: SessionProjectionMap['subagentCatalog'][number]): string {
   return entry.mode === 'continuable' || entry.mode === 'external' ? entry.name ?? entry.id : entry.id
 }
 
