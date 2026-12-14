@@ -3,8 +3,7 @@ import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { act, cleanup, createEvent, fireEvent, render, screen } from '@testing-library/react'
-import { useRef, type ReactNode } from 'react'
-import { useModalLayer } from '@deepseek-ai/dsh-client-ui-primitives/client'
+import type { ReactNode } from 'react'
 import { SlotTestRuntime, bindSnapshotSelector, contextMenuHook, makeTranslate, responsiveHooks } from '@deepseek-ai/dsh-client-test-runtime'
 import type { FactoryComponentPropsOf } from '@deepseek-ai/dsh-client-ui-slots/client'
 import type { SessionId } from '@deepseek-ai/dsh-session/types'
@@ -31,7 +30,8 @@ import { en, zh } from '../src/client/locales.ts'
 
 const SID = 'session-1' as SessionId
 const t = makeTranslate(zh) as SessionPanelToggleProps['t']
-const DOCKED: SessionPanelVisibility = { expanded: true, toggled: new Set(), overlay: null }
+const DOCKED: SessionPanelVisibility = new Set()
+const HIDDEN: SessionPanelVisibility = new Set([SID])
 
 function selectorOf<T>(value: T) {
   return <S,>(select: (current: T) => S): S => select(value)
@@ -106,7 +106,7 @@ describe('SessionPanelToggle', () => {
   }
 
   it('shows each source with ongoing work as its icon and count, in order, while the panel is hidden', () => {
-    const { props } = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 2)])
+    const { props } = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 2)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板 子智能体 3，后台任务 2' })
     expect(glyphs(button)).toEqual(['subagents', 'jobs'])
@@ -120,7 +120,7 @@ describe('SessionPanelToggle', () => {
   })
 
   it('shows the title of a source whose work runs alone and collapses a source with nothing ongoing', () => {
-    const { props } = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
+    const { props } = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板 子智能体 3' })
     expect(glyphs(button)).toEqual(['subagents'])
@@ -131,17 +131,17 @@ describe('SessionPanelToggle', () => {
   it('keeps the title of a collapsed part open unless another source has ongoing work, so the part opens and leaves in one piece', () => {
     /** Whether the title's own stretch is open inside its part. */
     const titleOpen = (title: string): boolean => !screen.getByText(title).parentElement!.hasAttribute('data-collapsed')
-    const idle = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 0), work('jobs', '后台任务', 0)])
+    const idle = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 0), work('jobs', '后台任务', 0)])
     const view = render(<SessionPanelToggle {...idle.props} />)
     expect([titleOpen('子智能体'), titleOpen('后台任务')]).toEqual([true, true])
-    const solo = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
+    const solo = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 3), work('jobs', '后台任务', 0)])
     view.rerender(<SessionPanelToggle {...solo.props} />)
     // The part that would join another one opens without its title.
     expect([titleOpen('子智能体'), titleOpen('后台任务')]).toEqual([true, false])
   })
 
   it('shows a source that reports no number as its icon and title, or its icon beside another part', () => {
-    const solo = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 0)])
+    const solo = toggleProps(true, HIDDEN, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 0)])
     const view = render(<SessionPanelToggle {...solo.props} />)
     const button = screen.getByRole('button', { name: '会话面板 终端' })
     expect(glyphs(button)).toEqual(['shell'])
@@ -152,13 +152,13 @@ describe('SessionPanelToggle', () => {
     const box = button.querySelector('[style*="--digits"]') as HTMLElement
     expect([box.textContent, box.style.getPropertyValue('--digits')]).toEqual(['', '0'])
     expect(glowing(button)).toBe(true)
-    const pair = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 2)])
+    const pair = toggleProps(true, HIDDEN, vi.fn(), [work('shell', '终端'), work('jobs', '后台任务', 2)])
     view.rerender(<SessionPanelToggle {...pair.props} />)
     expect(screen.getByRole('button', { name: '会话面板 终端，后台任务 2' })).toBe(button)
     expect(glyphs(button)).toEqual(['shell', 'jobs'])
     expect(shown(title)).toBe(false)
     // When either source stops, its count box stays empty instead of flashing a 0 while the part collapses.
-    const ended = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('shell', '终端', 0), work('jobs', '后台任务', 0)])
+    const ended = toggleProps(true, HIDDEN, vi.fn(), [work('shell', '终端', 0), work('jobs', '后台任务', 0)])
     view.rerender(<SessionPanelToggle {...ended.props} />)
     expect(glyphs(button)).toEqual([])
     const boxes = [...button.querySelectorAll<HTMLElement>('[style*="--digits"]')]
@@ -166,13 +166,13 @@ describe('SessionPanelToggle', () => {
   })
 
   it('replaces a changed count, so its emphasis replays, and sizes the count by its digits', () => {
-    const first = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 9)])
+    const first = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 9)])
     const view = render(<SessionPanelToggle {...first.props} />)
     const nine = screen.getByText('9')
     expect(nine.parentElement?.style.getPropertyValue('--digits')).toBe('1')
     view.rerender(<SessionPanelToggle {...first.props} />)
     expect(screen.getByText('9')).toBe(nine)
-    const second = toggleProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 10)])
+    const second = toggleProps(true, HIDDEN, vi.fn(), [work('subagents', '子智能体', 10)])
     view.rerender(<SessionPanelToggle {...second.props} />)
     const ten = screen.getByText('10')
     expect(nine.isConnected).toBe(false)
@@ -215,7 +215,7 @@ describe('SessionPanelToggle', () => {
     fireEvent.click(screen.getByRole('button'))
     expect(wide.toggle).toHaveBeenCalledWith(SID)
     cleanup()
-    const narrow = toggleProps(false, { expanded: false, toggled: new Set(), overlay: null })
+    const narrow = toggleProps(false, HIDDEN)
     render(<SessionPanelToggle {...narrow.props} />)
     const button = screen.getByRole('button')
     expect(button.getAttribute('aria-expanded')).toBe('false')
@@ -225,14 +225,14 @@ describe('SessionPanelToggle', () => {
   })
 
   it('reports an open overlay as expanded', () => {
-    const { props } = toggleProps(false, { expanded: false, toggled: new Set(), overlay: SID })
+    const { props } = toggleProps(false, DOCKED)
     render(<SessionPanelToggle {...props} />)
     expect(screen.getByRole('button').getAttribute('aria-expanded')).toBe('true')
   })
 
   it('tells its indicators whether the panel shows', () => {
     // Upstream renders ongoing work as keyed activity icons, not a panel indicator slot.
-    const { props, renderSlot } = toggleProps(false, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 1)])
+    const { props, renderSlot } = toggleProps(false, HIDDEN, vi.fn(), [work('subagents', '子智能体', 1)])
     render(<SessionPanelToggle {...props} />)
     expect(renderSlot).toHaveBeenCalledWith('conversation.session.panel.activity.icon', {}, expect.objectContaining({ entryKey: 'subagents' }))
   })
@@ -244,7 +244,7 @@ describe('SessionPanelToggle', () => {
   })
 
   it('is unavailable and says why while no Chat View shows the Session', () => {
-    const { props } = toggleProps(undefined, { expanded: true, toggled: new Set(), overlay: SID })
+    const { props } = toggleProps(undefined, DOCKED)
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button')
     expect(button.getAttribute('aria-disabled')).toBe('true')
@@ -256,7 +256,7 @@ describe('SessionPanelToggle', () => {
   })
 
   it('keeps only its glyph under the glow while unavailable and work runs', () => {
-    const { props } = toggleProps(undefined, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), [work('subagents', '子智能体', 3)])
+    const { props } = toggleProps(undefined, HIDDEN, vi.fn(), [work('subagents', '子智能体', 3)])
     render(<SessionPanelToggle {...props} />)
     const button = screen.getByRole('button', { name: '会话面板' })
     expect(button.getAttribute('aria-disabled')).toBe('true')
@@ -286,7 +286,6 @@ describe('SessionPanel', () => {
   function panelProps(
     dockable: boolean,
     visibility: SessionPanelVisibility,
-    closeOverlay = vi.fn(),
     itemsByActivity: ReadonlyMap<string, readonly SessionPanelActivityItem[]> = new Map(),
   ) {
     const owners: SessionPanelSectionOwnerProps[] = []
@@ -324,13 +323,12 @@ describe('SessionPanel', () => {
       useActivityItems: selectorOf(activityItems),
       watchActivityItems,
       createProbeRef,
-      closeOverlay,
       moveSection,
       renderSlot,
       useContextMenu: contextMenuHook(),
       t,
     } as SessionPanelProps
-    return { props, owners, closeOverlay, createProbeRef, attached, moveSection, watchActivityItems }
+    return { props, owners, createProbeRef, attached, moveSection, watchActivityItems }
   }
 
   it('attaches its dock probe through the injected ref once and detaches it on unmount', () => {
@@ -394,7 +392,7 @@ describe('SessionPanel', () => {
   })
 
   it('renders only its dock probe while hidden', () => {
-    const { props } = panelProps(true, { expanded: false, toggled: new Set(), overlay: null })
+    const { props } = panelProps(true, HIDDEN)
     const view = render(<SessionPanel {...props} />)
     expect(view.container.querySelector('[data-session-panel]')).toBeNull()
     expect(view.container.children).toHaveLength(1)
@@ -417,104 +415,18 @@ describe('SessionPanel', () => {
     expect(owners.every(owner => owner.presentation === 'docked')).toBe(true)
   })
 
-  it('closes the overlay on Escape from inside and returns focus to the toggle', () => {
-    const { props, owners, closeOverlay } = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
-    const toggle = document.createElement('button')
-    toggle.id = `dsh-session-panel-toggle-${SID}`
-    document.body.append(toggle)
-    try {
-      render(<SessionPanel {...props} />)
-      const panel = screen.getByRole('complementary')
-      expect(panel.getAttribute('data-session-panel')).toBe('overlay')
-      fireEvent.keyDown(document, { key: 'Enter' })
-      expect(closeOverlay).not.toHaveBeenCalled()
-      screen.getByRole('button', { name: '刷新' }).focus()
-      fireEvent.keyDown(document.activeElement as Element, { key: 'Escape' })
-      expect(closeOverlay).toHaveBeenCalledWith(SID)
-      expect(document.activeElement).toBe(toggle)
-      owners[0]?.dismissOverlay()
-      expect(closeOverlay).toHaveBeenCalledTimes(2)
-    } finally {
-      toggle.remove()
-    }
-  })
-
-  it('closes the overlay on Escape from the page without moving focus', () => {
-    const { props, closeOverlay } = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
-    render(<SessionPanel {...props} />)
-    const outside = document.createElement('input')
-    document.body.append(outside)
-    try {
-      outside.focus()
-      fireEvent.keyDown(outside, { key: 'Escape' })
-      expect(closeOverlay).toHaveBeenCalledWith(SID)
-      expect(document.activeElement).toBe(outside)
-    } finally {
-      outside.remove()
-    }
-  })
-
-  it('closes the overlay on an outside pointerdown but not on the panel, the toggle, or an open menu', () => {
-    const { props, closeOverlay } = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
-    const toggle = document.createElement('button')
-    toggle.id = `dsh-session-panel-toggle-${SID}`
-    const menu = document.createElement('div')
-    menu.setAttribute('role', 'menu')
-    const item = document.createElement('button')
-    menu.append(item)
-    document.body.append(toggle, menu)
-    try {
-      render(<SessionPanel {...props} />)
-      fireEvent.pointerDown(screen.getByText('environment body'))
-      fireEvent.pointerDown(toggle)
-      fireEvent.pointerDown(item)
-      expect(closeOverlay).not.toHaveBeenCalled()
-      fireEvent.pointerDown(document.body)
-      expect(closeOverlay).toHaveBeenCalledWith(SID)
-    } finally {
-      toggle.remove()
-      menu.remove()
-    }
-  })
-
-  it('leaves Escape to other handlers while docked, after another handler took it, or behind a modal', () => {
-    const docked = panelProps(true, DOCKED)
-    render(<SessionPanel {...docked.props} />)
-    fireEvent.keyDown(document, { key: 'Escape' })
-    fireEvent.pointerDown(document.body)
-    expect(docked.closeOverlay).not.toHaveBeenCalled()
-    cleanup()
-    const overlay = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
-    render(<SessionPanel {...overlay.props} />)
-    const event = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
-    event.preventDefault()
-    document.dispatchEvent(event)
-    expect(overlay.closeOverlay).not.toHaveBeenCalled()
-    // A modal opened over the overlay registers its Escape after the panel's, so the panel sees it first.
-    function Modal() {
-      const dialog = useRef<HTMLDivElement>(null)
-      useModalLayer(dialog, true, () => {})
-      return <div ref={dialog} role="dialog" aria-modal="true" />
-    }
-    const modal = render(<Modal />)
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(overlay.closeOverlay).not.toHaveBeenCalled()
-    modal.unmount()
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(overlay.closeOverlay).toHaveBeenCalledWith(SID)
-  })
-
-  it('leaves Escape to an input method composing text, including the key that ends the composition', () => {
-    const { props, closeOverlay } = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
-    render(<SessionPanel {...props} />)
-    fireEvent(document, new Event('compositionstart'))
-    fireEvent.keyDown(document, { key: 'Escape', isComposing: true })
-    fireEvent(document, new Event('compositionend'))
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(closeOverlay).not.toHaveBeenCalled()
-    fireEvent.keyUp(document, { key: 'Escape' })
-    fireEvent.keyDown(document, { key: 'Escape' })
-    expect(closeOverlay).toHaveBeenCalledWith(SID)
+  it('keeps the overlay open and leaves focus alone after Escape, an outside press or a section action', () => {
+    const { props, owners } = panelProps(false, DOCKED)
+    render(<><button type="button">Outside</button><SessionPanel {...props} /></>)
+    const panel = screen.getByRole('complementary')
+    expect(panel.getAttribute('data-session-panel')).toBe('overlay')
+    const refresh = screen.getByRole('button', { name: '刷新' })
+    refresh.focus()
+    expect(fireEvent.keyDown(refresh, { key: 'Escape' })).toBe(true)
+    expect(document.activeElement).toBe(refresh)
+    fireEvent.pointerDown(screen.getByRole('button', { name: 'Outside' }))
+    owners.at(0)?.dismissOverlay()
+    expect(screen.getByRole('complementary')).toBe(panel)
   })
 
   it('hands focus to the toggle when the panel hides with the keyboard inside it', () => {
@@ -530,17 +442,17 @@ describe('SessionPanel', () => {
       // Moves within the panel, and blurs that name no next target, keep the keyboard inside.
       fireEvent.focusOut(control, { relatedTarget: screen.getByRole('complementary') })
       fireEvent.focusOut(control, { relatedTarget: null })
-      view.rerender(<SessionPanel {...panelProps(false, { expanded: false, toggled: new Set(), overlay: null }).props} />)
+      view.rerender(<SessionPanel {...panelProps(false, HIDDEN).props} />)
       expect(document.activeElement).toBe(toggle)
       // Focus that already left the panel stays where it went.
       view.rerender(<SessionPanel {...docked.props} />)
       screen.getByRole('button', { name: '刷新' }).focus()
       outside.focus()
-      view.rerender(<SessionPanel {...panelProps(false, { expanded: false, toggled: new Set(), overlay: null }).props} />)
+      view.rerender(<SessionPanel {...panelProps(false, HIDDEN).props} />)
       expect(document.activeElement).toBe(outside)
       // A panel that hides without having held focus moves nothing.
       view.rerender(<SessionPanel {...docked.props} />)
-      view.rerender(<SessionPanel {...panelProps(false, { expanded: false, toggled: new Set(), overlay: null }).props} />)
+      view.rerender(<SessionPanel {...panelProps(false, HIDDEN).props} />)
       expect(document.activeElement).toBe(outside)
     } finally {
       toggle.remove()
@@ -556,12 +468,11 @@ describe('SessionPanel', () => {
     docked.rerender(<SessionPanel {...panelProps(false, DOCKED).props} />)
     expect(marked(docked.container)).toBe(true)
     // The toggle turned docking off: the transcript keeps its place.
-    docked.rerender(<SessionPanel {...panelProps(true, { expanded: false, toggled: new Set(), overlay: null }).props} />)
+    docked.rerender(<SessionPanel {...panelProps(true, HIDDEN).props} />)
     expect(marked(docked.container)).toBe(false)
   })
 
   describe('motion', () => {
-    const HIDDEN: SessionPanelVisibility = { expanded: false, toggled: new Set(), overlay: null }
     const probeOf = (container: HTMLElement): Element => container.querySelector('[data-session-panel-probe]')!
     const panelOf = (): HTMLElement | null => screen.queryByRole('complementary')
     /**
@@ -619,18 +530,15 @@ describe('SessionPanel', () => {
       }
     })
 
-    it('plays the exit of a closed overlay without keeping its dismissal, and the entrance again when a press shows it meanwhile', () => {
+    it('plays the exit of a closed overlay and the entrance again when a press shows it meanwhile', () => {
       allowMotion()
-      const open = panelProps(false, { expanded: true, toggled: new Set(), overlay: SID })
+      const open = panelProps(false, DOCKED)
       const view = render(<SessionPanel {...open.props} />)
       const panel = panelOf()!
       const closed = panelProps(false, HIDDEN)
       view.rerender(<SessionPanel {...closed.props} />)
       expect([panel.getAttribute('data-session-panel'), panel.getAttribute('data-session-panel-motion')]).toEqual(['overlay', 'exit'])
-      fireEvent.keyDown(document, { key: 'Escape' })
-      fireEvent.pointerDown(document.body)
-      expect(closed.closeOverlay).not.toHaveBeenCalled()
-      view.rerender(<SessionPanel {...panelProps(false, { expanded: true, toggled: new Set(), overlay: SID }).props} />)
+      view.rerender(<SessionPanel {...panelProps(false, DOCKED).props} />)
       expect(panelOf()).toBe(panel)
       expect([panel.getAttribute('data-session-panel'), panel.getAttribute('data-session-panel-motion')]).toEqual(['overlay', 'enter'])
     })
@@ -918,7 +826,7 @@ describe('SessionPanel', () => {
         { id: 't1', status: 'waiting', text: 'waiting task' },
       ]],
     ])
-    const base = panelProps(true, DOCKED, vi.fn(), items)
+    const base = panelProps(true, DOCKED, items)
     const view = render(
       <SessionPanel {...base.props} useSections={selectorOf(sections)} />,
     )
@@ -955,7 +863,7 @@ describe('SessionPanel', () => {
       ]],
       ['team', Array.from({ length: 4 }, (_, i): SessionPanelActivityItem => ({ id: `t${i}`, status: 'done', text: `task ${i}` }))],
     ])
-    const crowded = panelProps(true, DOCKED, vi.fn(), manyItems)
+    const crowded = panelProps(true, DOCKED, manyItems)
     view.rerender(<SessionPanel {...crowded.props} useSections={selectorOf(sections)} />)
     const jobsNow = view.container.querySelector('[data-session-panel-section="jobs"]')!
     const teamNow = view.container.querySelector('[data-session-panel-section="team"]')!
@@ -964,7 +872,7 @@ describe('SessionPanel', () => {
     expect(teamNow.querySelector('[data-activity-fold]')).toBeNull()
     fireEvent.click(screen.getByRole('button', { name: '展开（后台任务）' }))
     expect(jobsNow.querySelectorAll('[data-activity-row]')).toHaveLength(7)
-    const hidden = panelProps(true, { expanded: false, toggled: new Set(), overlay: null }, vi.fn(), manyItems)
+    const hidden = panelProps(true, HIDDEN, manyItems)
     view.rerender(<SessionPanel {...hidden.props} useSections={selectorOf(sections)} />)
     expect(view.container.querySelector('[data-session-panel-section="jobs"]')).toBeNull()
     view.rerender(<SessionPanel {...crowded.props} useSections={selectorOf(sections)} />)
@@ -977,7 +885,7 @@ describe('SessionPanel', () => {
       ['jobs', manyItems.get('jobs')!],
       ['team', Array.from({ length: 7 }, (_, i): SessionPanelActivityItem => ({ id: `th${i}`, status: 'done', text: `task ${i}` }))],
     ])
-    view.rerender(<SessionPanel {...panelProps(true, DOCKED, vi.fn(), heavyBoth).props} useSections={selectorOf(sections)} />)
+    view.rerender(<SessionPanel {...panelProps(true, DOCKED, heavyBoth).props} useSections={selectorOf(sections)} />)
     expect(view.container.querySelector('[data-session-panel-section="jobs"]')?.querySelectorAll('[data-activity-row]')).toHaveLength(7)
     expect(view.container.querySelector('[data-session-panel-section="jobs"] [data-activity-fold]')).not.toBeNull()
     expect(view.container.querySelector('[data-session-panel-section="team"]')?.querySelectorAll('[data-activity-row]')).toHaveLength(7)

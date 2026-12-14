@@ -160,7 +160,7 @@ describe.skipIf(MODE === 'record')('web e2e: background job list', () => {
     expect(tripwire.warnings).toEqual([])
   }, 90_000)
 
-  it('opens the section over the conversation beside the expanded right sidebar and closes it with Escape', async () => {
+  it('keeps the section open beside the expanded right sidebar until toggled', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-background-job-right-sidebar'))
     await executeToolFixture(scaffold.ctx, {
       signal: new AbortController().signal,
@@ -195,15 +195,18 @@ describe.skipIf(MODE === 'record')('web e2e: background job list', () => {
     })
     expect(covered).toEqual([])
 
-    // Escape from a control in the section closes the overlay and returns focus to the toggle.
     await expandControl.focus()
     await page.keyboard.press('Escape')
+    expect(await panel.isVisible()).toBe(true)
+    expect(await expandControl.evaluate(node => node === document.activeElement)).toBe(true)
+    await toggle.focus()
+    await toggle.press('Enter')
     await panel.waitFor({ state: 'detached', timeout: 10_000 })
     expect(await toggle.getAttribute('aria-expanded')).toBe('false')
     expect(await toggle.evaluate(node => node === document.activeElement)).toBe(true)
   }, 60_000)
 
-  it('fits the section into the narrow overlay and closes it on a press outside', async () => {
+  it('fits the section into the narrow overlay and keeps it open after an outside press', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-background-job-narrow-overlay'))
     const toggle = sessionPanelToggle(page)
     const viewport = page.viewportSize()!
@@ -237,6 +240,8 @@ describe.skipIf(MODE === 'record')('web e2e: background job list', () => {
       if (box === null) throw new Error('Session panel geometry is unavailable')
       expect(box.x).toBeGreaterThan(4)
       await page.mouse.click(box.x / 2, box.y + box.height / 2)
+      expect(await panel.isVisible()).toBe(true)
+      await toggle.click()
       await panel.waitFor({ state: 'detached' })
       expect(await toggle.getAttribute('aria-expanded')).toBe('false')
     } finally {

@@ -189,14 +189,14 @@ export type SessionIsland = ReadonlyMap<SessionId, readonly SessionIslandPart[]>
 export type SessionPanelPresentation =
   /** Beside the transcript in the Chat View's end gutter, which the transcript moves aside to leave where it is narrower. */
   | 'docked'
-  /** Over the transcript, opened from the toggle while the panel has no room to dock. */
+  /** Over the transcript while the panel has no room to dock. */
   | 'overlay'
 
 /** Values every custom section receives from the panel. */
 export interface SessionPanelSectionOwnerProps {
   /** Current presentation; sections may lower their density in the overlay. */
   readonly presentation: SessionPanelPresentation
-  /** Close the overlay, for example after a row opened another surface; no effect while docked. */
+  /** @deprecated Compatibility callback for sections. Only the title-bar toggle changes visibility. */
   readonly dismissOverlay: () => void
 }
 
@@ -213,15 +213,8 @@ export interface SessionPanelSection {
   readonly kind: 'slot' | 'activity'
 }
 
-/** Panel visibility shared by the toggle and the panel. */
-export interface SessionPanelVisibility {
-  /** Whether a Session shows the panel unless its reader collapsed it; the configured `defaultExpanded`. */
-  readonly expanded: boolean
-  /** Sessions whose reader asked for the opposite of {@link expanded}; the rest follow the default. */
-  readonly toggled: ReadonlySet<SessionId>
-  /** Session whose overlay is open, or null. */
-  readonly overlay: SessionId | null
-}
+/** Sessions explicitly hidden with their header toggle. */
+export type SessionPanelVisibility = ReadonlySet<SessionId>
 
 /**
  * Whether each Session whose Chat View holds a panel has room to dock it:
@@ -292,13 +285,6 @@ export interface SessionPanelInjected {
    * @returns the ref callback for the probe element; detaching withdraws the probe.
    */
   readonly createProbeRef: (sessionId: SessionId, probe: string) => (element: HTMLElement | null) => void
-  /**
-   * Close the Session's panel only while it shows as an overlay; a docked
-   * panel stays, so a surface opened from it leaves the panel for the next
-   * visit. No effect while the Session is already collapsed.
-   * @param sessionId - Session whose panel closes; another Session's panel stays.
-   */
-  readonly closeOverlay: (sessionId: SessionId) => void
   /**
    * Move a section beside another in every Session's panel; the order
    * persists across reloads. Environment does not move, and a section always

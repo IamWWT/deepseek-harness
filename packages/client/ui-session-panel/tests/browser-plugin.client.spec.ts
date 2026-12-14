@@ -135,14 +135,14 @@ describe('ui-session-panel browser half', () => {
     expect(toggle.hooks.dockable.getSnapshot().get(SID)).toBe(false)
     // 默认显示：第一次点击把**本会话**记成收起，再点恢复。
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([SID]), overlay: null })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual(new Set([SID]))
     toggle.toggle(SID)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual(new Set())
     // Disposing the plugin withdraws the probe.
     await fiber.dispose()
     expect(toggle.hooks.dockable.getSnapshot().has(SID)).toBe(false)
     attach(null)
-    expect(panel.hooks.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
+    expect(panel.hooks.visibility.getSnapshot()).toEqual(new Set())
   })
 
   it('projects the unified section roster (slots + activity sources) in the active locale and keeps it stable between changes', async () => {

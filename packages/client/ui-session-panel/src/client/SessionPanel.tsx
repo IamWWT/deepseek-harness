@@ -4,7 +4,7 @@ import {
 } from 'react'
 import {
   IconChevronDownOutlineRegular, IconChevronRightOutlineRegular, IconDragHandleOutlineRegular,
-  isBehindModal, observeComposition, useRowDragPreview,
+  useRowDragPreview,
 } from '@deepseek-ai/dsh-client-ui-primitives/client'
 // Type-only: the `useMediaQuery` standard prop merge.
 import type {} from '@deepseek-ai/dsh-client-ui-responsive/client'
@@ -21,48 +21,11 @@ const EMPTY_ITEMS: readonly SessionPanelActivityItem[] = []
 /** Maximum total items across all activity sections before sections fold past five active rows. */
 const ACTIVITY_PANEL_FOLD_THRESHOLD = 10
 
-/**
- * Close the overlay on Escape and on a pointerdown outside the panel. The
- * toggle and open menus, such as a row's context menu, count as inside; a
- * modal above the page and an input method composing text keep Escape, as
- * does a handler that already took it. Escape returns focus to the toggle
- * when focus was inside the panel.
- * @param panel - the overlay element.
- * @param open - whether the overlay shows; false detaches the listeners.
- * @param toggleId - id of the Session's toggle.
- * @param close - closes the overlay.
- */
-function useOverlayDismissal(panel: { readonly current: HTMLElement | null }, open: boolean, toggleId: string, close: () => void): void {
-  useEffect(() => {
-    if (!open) return
-    const composition = observeComposition(document)
-    const inside = (target: Node): boolean => panel.current?.contains(target) === true
-      || document.getElementById(toggleId)?.contains(target) === true
-      || (target as Partial<Element>).closest?.('[role="menu"]') != null
-    const onPointerDown = (event: PointerEvent): void => {
-      if (!inside(event.target as Node)) close()
-    }
-    const onKeyDown = (event: KeyboardEvent): void => {
-      if (event.key !== 'Escape' || composition.guards(event) || event.defaultPrevented || isBehindModal(panel.current)) return
-      event.preventDefault()
-      const focused = panel.current?.contains(document.activeElement) === true
-      close()
-      if (focused) document.getElementById(toggleId)?.focus()
-    }
-    document.addEventListener('pointerdown', onPointerDown)
-    document.addEventListener('keydown', onKeyDown)
-    return () => {
-      document.removeEventListener('pointerdown', onPointerDown)
-      document.removeEventListener('keydown', onKeyDown)
-      composition.dispose()
-    }
-  }, [panel, open, toggleId, close])
-}
+// Keep the owner prop callable for installed sections that still use it.
+function dismissOverlay(): void {}
 
 /**
- * Hand focus to the toggle when the panel hides with the keyboard inside it,
- * as when a narrower gutter hides the docked panel: the focused control is
- * gone and the toggle is the control that brings it back.
+ * Hand focus to the toggle when the panel hides with the keyboard inside it.
  * @param hidden - whether the panel renders nothing.
  * @param toggleId - id of the Session's toggle.
  * @returns focus handlers for the panel element.
@@ -224,8 +187,7 @@ function useSectionReorder(moveSection: (id: string, target: string, placement: 
  * dock probe. Custom slot sections keep their title row and body (CSS hides
  * one whose body rendered nothing); activity-backed sections omit themselves
  * while their activity list is empty and render through {@link ActivitySection}
- * with a total count badge beside their section title. The overlay closes on
- * Escape and on an outside pointerdown. CSS sizes the docked panel from the
+ * with a total count badge beside their section title. CSS sizes the docked panel from the
  * Chat View's end gutter and makes the probe 1px wide while the panel has room
  * to dock: that gutter holds it, or the transcript can move aside to leave it.
  * While the Session shows its panel, the probe carries the mark that has the
@@ -236,7 +198,7 @@ function useSectionReorder(moveSection: (id: string, target: string, placement: 
  */
 export function SessionPanel({
   sessionId, useVisibility, useSections, useProbes, useActivityItems, watchActivityItems,
-  createProbeRef, closeOverlay, moveSection, renderSlot, useContextMenu, useMediaQuery, t,
+  createProbeRef, moveSection, renderSlot, useContextMenu, useMediaQuery, t,
 }: SessionPanelProps): ReactNode {
   const probe = useId()
   // One ref lifecycle for this mounted panel: the entry remounts with its Session, so the Session is fixed.
@@ -249,7 +211,6 @@ export function SessionPanel({
   const itemsByActivity = useActivityItems(bySession => bySession.get(sessionId))
   const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
   const canHover = useMediaQuery('(hover: hover)')
-  const panel = useRef<HTMLElement>(null)
   const [expandedSections, setExpandedSections] = useState<Readonly<Record<string, boolean>>>({})
   const setSectionExpanded = useCallback((id: string, next: boolean): void => {
     setExpandedSections(current => ({ ...current, [id]: next }))
@@ -271,16 +232,14 @@ export function SessionPanel({
     }
   }
   const autoCollapsed = selectAutoCollapsedSections(activityEntries, ACTIVITY_PANEL_FOLD_THRESHOLD)
-  const dismissOverlay = useCallback(() => { closeOverlay(sessionId) }, [closeOverlay, sessionId])
   const [motion, setMotion] = useState<PanelMotion>({ presentation, fits })
   if (motion.presentation !== presentation || motion.fits !== fits) setMotion(motionAfter(motion, presentation, fits, reducedMotion))
   const rendered = presentation === 'hidden' && motion.leaving !== undefined ? motion.leaving : presentation
   const owner = useMemo((): SessionPanelSectionOwnerProps | undefined => rendered === 'hidden'
     ? undefined
     : { presentation: rendered, dismissOverlay },
-  [rendered, dismissOverlay])
+  [rendered])
   useEffect(() => watchActivityItems(sessionId), [sessionId, watchActivityItems])
-  useOverlayDismissal(panel, presentation === 'overlay', toggleElementId(sessionId), dismissOverlay)
   const focus = useFocusReturn(presentation === 'hidden', toggleElementId(sessionId))
   const reorder = useSectionReorder(moveSection)
   const endMotion = useCallback((event: AnimationEvent<HTMLElement>): void => {
@@ -301,7 +260,6 @@ export function SessionPanel({
           id={panelElementId(sessionId)}
           className={css.panel}
           aria-label={t('panel.name')}
-          ref={panel}
           onFocus={focus.onFocus}
           onBlur={focus.onBlur}
           onAnimationEnd={endMotion}

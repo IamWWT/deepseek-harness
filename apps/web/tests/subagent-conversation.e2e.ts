@@ -913,7 +913,7 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
     )
   })
 
-  it('restores the root overlay when its grandchild breadcrumb leads back', async () => {
+  it('keeps the root overlay open and remembers an explicit hide only in the grandchild', async () => {
     const narrow = await browser.newPage({ viewport: { width: 700, height: 850 }, locale: 'en-US' })
     onTestFinished(() => narrow.close())
     await narrow.goto(scaffold.authenticatedUrl, { waitUntil: 'load' })
@@ -931,13 +931,32 @@ describe('web e2e: persisted subagent conversation and human continuation', () =
     const overlay = narrow.locator('[data-session-panel="overlay"]')
     const tree = overlay.locator(SUBAGENTS_SECTION).getByRole('tree', { name: 'Subagent sessions' })
     const descendant = tree.getByRole('treeitem', { name: new RegExp(NESTED_LABEL), level: 2 })
-    await descendant.getByText(NESTED_LABEL, { exact: true }).click()
+    const title = descendant.getByText(NESTED_LABEL, { exact: true })
     const hierarchy = narrow.getByRole('navigation', { name: 'Session hierarchy' })
-    await hierarchy.getByRole('button', { name: `Switch subagent: ${NESTED_LABEL}`, exact: true }).waitFor()
+    const grandchild = hierarchy.getByRole('button', { name: `Switch subagent: ${NESTED_LABEL}`, exact: true })
+    const toggle = narrow.locator('[data-session-panel-toggle]')
+    const waitForExpanded = async (expanded: boolean): Promise<void> => {
+      await expect.poll(() => toggle.getAttribute('aria-expanded')).toBe(String(expanded))
+    }
+
+    await title.click()
+    await grandchild.waitFor()
+    await waitForExpanded(true)
+    await toggle.click()
+    await waitForExpanded(false)
+    await overlay.waitFor({ state: 'detached' })
+
     await hierarchy.getByRole('button').first().click()
     await expect.poll(() => narrow.url()).toBe(rootUrl)
-    await descendant.waitFor()
-    expect(await narrow.locator('[data-session-panel-toggle]').getAttribute('aria-expanded')).toBe('true')
+    await title.waitFor()
+    await waitForExpanded(true)
+
+    await title.click()
+    await grandchild.waitFor()
+    await waitForExpanded(false)
+    await toggle.click()
+    await waitForExpanded(true)
+    await overlay.waitFor()
   })
 
   it('opens a one-shot child as permanently read-only history', async () => {

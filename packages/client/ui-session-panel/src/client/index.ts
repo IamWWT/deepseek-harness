@@ -61,27 +61,16 @@ declare module '@deepseek-ai/cordis' {
 export const inject = ['slots', 'locale', 'remote', 'uiResponsive']
 
 /**
- * Host-synced settings of the Session panel, read through the synced refs the
- * Client face receives. Every read may be absent: the Host does not project a
- * field it cannot send, and a newer browser may meet an older Host.
- */
-interface SessionPanelSettings {
-  /** Whether the panel starts expanded in every Session. */
-  readonly defaultExpanded?: { readonly get?: () => boolean | undefined }
-}
-
-/**
  * Client plugin body: register the dictionaries, provide `sessionPanelActivities`,
  * and register the fold control and row details Factories, the header toggle,
  * the panel, and the Environment section with its project row.
  * @param ctx - client root context.
- * @param config - Host-synced settings; absent settings keep the expanded default.
  */
-export function apply(ctx: ClientContext, config?: SessionPanelSettings): void {
+export function apply(ctx: ClientContext): void {
   ctx.effect(() => ctx.locale.register(NS, { zh, en, ja, es, fr, de, ru, pt }), 'ui-session-panel: dictionaries')
   const t = ctx.locale.bind(NS)
-  const state = new SessionPanelState(config?.defaultExpanded?.get?.() ?? true)
-  ctx.effect(() => () => { state.dispose() }, 'ui-session-panel: overlay follower and dock probes')
+  const state = new SessionPanelState()
+  ctx.effect(() => () => { state.dispose() }, 'ui-session-panel: dock probes')
   const activities = new SessionPanelActivityHub()
   const sections = sectionSource(ctx, activities.registeredActivities)
   const island = islandSource(activities, sections)
@@ -128,7 +117,6 @@ export function apply(ctx: ClientContext, config?: SessionPanelSettings): void {
       hooks: { visibility: state.visibility, sections, probes: state.probes, activityItems: activities.items },
       watchActivityItems: sessionId => activities.hold(sessionId),
       createProbeRef: (sessionId, probe) => state.createProbeRef(sessionId, probe),
-      closeOverlay: (sessionId) => { state.dismiss(sessionId) },
       moveSection: (id, target, placement) => { sections.move(id, target, placement) },
     }),
   }, SessionPanel))

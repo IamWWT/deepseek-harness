@@ -554,7 +554,7 @@ describe('web e2e: agent teamwork panel', () => {
     }
   })
 
-  it('keeps the panel inside the viewport and closes on outside click or Escape', async () => {
+  it('keeps the panel inside the viewport until its title-bar toggle is pressed', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-agent-team-panel-keyboard'))
     const panel = page.locator('[data-session-panel]')
     const section = panel.locator(SUBAGENTS_SECTION)
@@ -624,26 +624,26 @@ describe('web e2e: agent teamwork panel', () => {
       await tasksHeading.click()
       expect(await panel.locator(SHARED_TASKS_SECTION).getAttribute('data-section-collapsed')).toBeNull()
       await page.mouse.click(2, 2)
-      await panel.waitFor({ state: 'detached' })
-      // A width whose transcript cannot move aside for the panel, so the toggle opens it over the conversation.
+      expect(await panel.count()).toBe(1)
+
       await page.setViewportSize({ width: 700, height: viewport.height })
       await settleDockProbe(page)
-      expect(await page.locator('[data-session-panel-probe]').evaluate(element => element.getBoundingClientRect().width)).toBe(0)
-      await trigger.focus()
-      await page.keyboard.press('Enter')
-      await tasksHeading.waitFor()
-      await panel.locator('[data-session-panel-activities="shared-tasks"] [data-activity-item]').getByRole('button').focus()
+      expect(await panel.getAttribute('data-session-panel')).toBe('overlay')
+
+      const taskControl = panel.locator('[data-session-panel-activities="shared-tasks"] [data-activity-item]').getByRole('button')
+      await taskControl.focus()
       await page.keyboard.press('Escape')
-      await panel.waitFor({ state: 'detached' })
-      expect(await trigger.evaluate(element => element === document.activeElement)).toBe(true)
-      await page.keyboard.press('Enter')
-      await panel.waitFor()
+      expect(await panel.count()).toBe(1)
+      expect(await taskControl.evaluate(element => element === document.activeElement)).toBe(true)
       const outside = page.getByRole('button', { name: 'More actions', exact: true })
       await outside.focus()
-      expect(await panel.count()).toBe(1)
       await page.keyboard.press('Escape')
-      await panel.waitFor({ state: 'detached' })
+      expect(await panel.count()).toBe(1)
       expect(await outside.evaluate(element => element === document.activeElement)).toBe(true)
+      await trigger.focus()
+      await trigger.press('Enter')
+      await panel.waitFor({ state: 'detached' })
+      expect(await trigger.getAttribute('aria-expanded')).toBe('false')
     } finally {
       await page.setViewportSize(viewport)
     }

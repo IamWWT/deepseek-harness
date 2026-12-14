@@ -566,11 +566,7 @@ export function sessionPanelToggle(page: Page): Locator {
 
 /**
  * Show the Session panel unless it already shows, and wait for its entrance
- * animation so geometry reads see the final position. A panel over the
- * conversation closes on presses outside it and a narrower window can hide
- * it, so each step that reads the panel shows it first. While the layout
- * settles after a resize the gutter can briefly read wide enough to dock, so
- * the toggle is pressed again until the panel stays visible.
+ * animation so geometry reads see the final position.
  * @param page - the page under test.
  * @returns the panel.
  */
@@ -594,16 +590,13 @@ export async function showSessionPanel(page: Page): Promise<Locator> {
 }
 
 /**
- * Hide the Session panel: with Escape when it shows over the conversation,
- * and from its toggle when it is docked beside it, which turns docking off
- * until the toggle shows the panel again.
+ * Hide the Session panel from its title-bar toggle.
  * @param page - the page under test.
  */
 export async function dismissSessionPanel(page: Page): Promise<void> {
   const panel = page.locator('[data-session-panel]')
-  const presentation = await panel.evaluateAll(elements => elements[0]?.getAttribute('data-session-panel') ?? null)
-  if (presentation === 'docked') await sessionPanelToggle(page).click()
-  else await page.keyboard.press('Escape')
+  const toggle = sessionPanelToggle(page)
+  if (await toggle.getAttribute('aria-expanded') === 'true') await toggle.click()
   await panel.waitFor({ state: 'detached' })
 }
 

@@ -66,24 +66,15 @@ function newState() {
 }
 
 describe('presentationOf', () => {
-  const shown = { expanded: true, toggled: new Set<SessionId>(), overlay: null } as const
-  const shownInA = { expanded: true, toggled: new Set([A]), overlay: null } as const
+  const shown = new Set<SessionId>()
+  const hidden = new Set([A])
   it.each([
     [true, shown, 'docked'],
-    // 没有停靠空间时，显示的会话照旧显示，只是改成浮层。
     [false, shown, 'overlay'],
-    [true, shownInA, 'hidden'],
-    [false, shownInA, 'hidden'],
-    [true, { ...shownInA, overlay: A }, 'docked'],
-    [false, { ...shownInA, overlay: A }, 'overlay'],
-  ] as const)('fits=%s shows %s', (fits, visibility, expected) => {
-    expect(presentationOf(fits, visibility as never, A)).toBe(expected)
-  })
-
-  it('treats a default-hidden configuration with per-Session exceptions', () => {
-    const hidden = { expanded: false, toggled: new Set<SessionId>(), overlay: null } as const
-    expect(presentationOf(true, hidden as never, A)).toBe('hidden')
-    expect(presentationOf(true, { ...hidden, toggled: new Set([A]) } as never, A)).toBe('docked')
+    [true, hidden, 'hidden'],
+    [false, hidden, 'hidden'],
+  ] as const)('with room %s and hidden Sessions %s, shows %s', (fits, visibility, expected) => {
+    expect(presentationOf(fits, visibility, A)).toBe(expected)
   })
 })
 
@@ -173,76 +164,37 @@ describe('SessionPanelState dock probes', () => {
 })
 
 describe('SessionPanelState visibility', () => {
-  it('shows the panel in every Session by default and keeps the snapshot identity until a member changes', () => {
-    const { state } = newState()
-    const first = state.visibility.getSnapshot()
-    expect(first).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    expect(state.visibility.getSnapshot()).toBe(first)
-  })
-
-  it('collapses only the Session its reader clicked, leaving the others expanded', () => {
+  it('shows every Session by default and only hides the Session whose toggle was pressed', () => {
     const { state, a } = newState()
     a.resize(1)
+    const first = state.visibility.getSnapshot()
+    expect(first).toEqual(new Set())
+    expect(state.visibility.getSnapshot()).toBe(first)
+
     state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([A]), overlay: null })
-    // 关键回归：别的会话照旧展开（旧的全局偏好会一起关掉）。
+    expect(state.visibility.getSnapshot()).toEqual(new Set([A]))
     expect(presentationOf(true, state.visibility.getSnapshot(), B)).toBe('docked')
     state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
+    expect(state.visibility.getSnapshot()).toEqual(new Set())
   })
 
-  it('hides a Session without room instead of opening an overlay, and shows it again on the next click', () => {
-    const { state } = newState()
+  it('keeps a Session hidden through resizing and switching away, until its toggle is pressed again', () => {
+    const { state, a } = newState()
     state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([A]), overlay: null })
+    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
+    a.resize(1)
+    expect(presentationOf(true, state.visibility.getSnapshot(), A)).toBe('hidden')
+    a.detach()
+    probeOf(state, A)
     expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('hidden')
     state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    // 没有停靠空间时，恢复显示就是浮层。
     expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('overlay')
   })
 
-  it('dismisses one Session only, whether it shows for the default or as an overlay', () => {
+  it('shows every Session again in a fresh page state', () => {
     const { state } = newState()
-    // 默认显示时关掉：只把本会话记成「与默认相反」。
-    state.dismiss(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([A]), overlay: null })
-    expect(presentationOf(true, state.visibility.getSnapshot(), B)).toBe('docked')
-    // 再点回来只清本会话；随后关掉 B 不影响 A。
     state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    state.dismiss(B)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set([B]), overlay: null })
-    expect(presentationOf(true, state.visibility.getSnapshot(), A)).toBe('docked')
-    // 无停靠空间时「显示」就是浮层；关掉它仍然只写本会话的开关。
-    state.toggle(B)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    expect(presentationOf(false, state.visibility.getSnapshot(), B)).toBe('overlay')
-  })
-
-  it('leaves a docked panel open when a section opens a subagent from it', () => {
-    const { state, a } = newState()
-    a.resize(1)
-    // 停靠的面板不挡正文；从它里面打开子智能体只切视图，父会话回来时面板还要在。
-    state.dismiss(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    expect(presentationOf(true, state.visibility.getSnapshot(), A)).toBe('docked')
-  })
-
-  it('does not persist a collapse: a fresh state shows every Session again', () => {
-    const { state, a } = newState()
-    a.resize(1)
-    state.toggle(A)
-    expect(new SessionPanelState().visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-  })
-
-  it('honours a default-hidden configuration', () => {
-    const state = new SessionPanelState(false)
-    const probe = probeOf(state, A, 1)
-    expect(presentationOf(true, state.visibility.getSnapshot(), A)).toBe('hidden')
-    state.toggle(A)
-    expect(presentationOf(true, state.visibility.getSnapshot(), A)).toBe('docked')
-    probe.detach()
+    expect(new SessionPanelState().visibility.getSnapshot()).toEqual(new Set())
   })
 
   it('ignores the toggle of a Session that no Chat View shows', () => {
@@ -252,29 +204,17 @@ describe('SessionPanelState visibility', () => {
     expect(state.visibility.getSnapshot()).toBe(before)
   })
 
-  it('notifies subscribers of both members and stops after unsubscribe', () => {
+  it('notifies visibility subscribers only on a toggle, and stops after unsubscribe', () => {
     const { state, a } = newState()
-    let calls = 0
-    const off = state.visibility.subscribe(() => { calls += 1 })
-    state.toggle(A)
+    const callback = vi.fn()
+    const off = state.visibility.subscribe(callback)
     a.resize(1)
+    expect(callback).not.toHaveBeenCalled()
     state.toggle(A)
-    const seen = calls
-    expect(seen).toBeGreaterThanOrEqual(2)
+    state.toggle(A)
+    expect(callback).toHaveBeenCalledTimes(2)
     off()
     state.toggle(A)
-    expect(calls).toBe(seen)
-  })
-
-  it('closes an overlay once its gutter can dock the panel, without reopening it when the gutter narrows again', () => {
-    const { state, a } = newState()
-    a.resize(1)
-    state.toggle(A)
-    state.toggle(A)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    a.resize(1)
-    expect(state.visibility.getSnapshot()).toEqual({ expanded: true, toggled: new Set(), overlay: null })
-    a.resize(0)
-    expect(presentationOf(false, state.visibility.getSnapshot(), A)).toBe('overlay')
+    expect(callback).toHaveBeenCalledTimes(2)
   })
 })

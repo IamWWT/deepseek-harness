@@ -146,10 +146,7 @@ describe.skipIf(MODE === 'record')('web e2e: jobs panel layering', () => {
       .getByRole('heading', { name: 'Jobs panel browser fixture' }).waitFor()
 
     const toggle = sessionPanelToggle(page)
-    await toggle.focus()
-    await page.keyboard.press('Enter')
-    const panel = page.locator('[data-session-panel]')
-    await panel.waitFor()
+    const panel = await showSessionPanel(page)
     const list = panel.locator('[data-session-panel-section="background-jobs"]').getByRole('list')
     await list.getByRole('button', { expanded: false }).waitFor({ timeout: 15_000 })
     const expectedPlacement = {
@@ -168,18 +165,20 @@ describe.skipIf(MODE === 'record')('web e2e: jobs panel layering', () => {
     await showSessionPanel(page)
     await expect.poll(() => placement(page)).toEqual(expectedPlacement)
     const resized = await placement(page)
-    await list.getByRole('button', { expanded: true }).focus()
+    const jobControl = list.getByRole('button', { expanded: true })
+    await jobControl.focus()
     await page.keyboard.press('Escape')
-    await panel.waitFor({ state: 'detached' })
-    const escapeRestoresFocus = await toggle.evaluate(node => node === document.activeElement)
-    expect(escapeRestoresFocus).toBe(true)
+    const escapeKeepsPanelOpen = await panel.isVisible()
+    expect(escapeKeepsPanelOpen).toBe(true)
+    expect(await jobControl.evaluate(node => node === document.activeElement)).toBe(true)
 
-    await showSessionPanel(page)
     await address.click()
-    await panel.waitFor({ state: 'detached' })
-    const outsideDismisses = await toggle.getAttribute('aria-expanded') === 'false'
-    expect(outsideDismisses).toBe(true)
+    const outsideKeepsPanelOpen = await toggle.getAttribute('aria-expanded') === 'true'
+    expect(outsideKeepsPanelOpen).toBe(true)
     expect(await address.evaluate(element => element === document.activeElement)).toBe(true)
+    await toggle.focus()
+    await toggle.press('Enter')
+    await panel.waitFor({ state: 'detached' })
     await page.setViewportSize(initialViewport)
     expect(scaffold.ctx.jobs.get(jobId, agent.id).status).toBe('running')
     expect(tripwire.pageErrors).toEqual([])
@@ -189,7 +188,7 @@ describe.skipIf(MODE === 'record')('web e2e: jobs panel layering', () => {
     await compareOrRefreshGolden(join(EXPECTED_DIR, 'geometry.expected.md'), [
       '# Background jobs beside the Browser dock', '',
       '```json',
-      JSON.stringify({ collapsed, expanded, resized, escapeRestoresFocus, outsideDismisses }, null, 2),
+      JSON.stringify({ collapsed, expanded, resized, escapeKeepsPanelOpen, outsideKeepsPanelOpen }, null, 2),
       '```',
     ].join('\n'), MODE)
     await assertFixtureInventory(EXPECTED_DIR, ['geometry.expected.md'])

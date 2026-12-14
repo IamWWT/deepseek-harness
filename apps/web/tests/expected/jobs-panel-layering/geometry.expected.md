@@ -32,7 +32,7 @@
     "sectionShown": true,
     "onTop": true
   },
-  "escapeRestoresFocus": true,
-  "outsideDismisses": true
+  "escapeKeepsPanelOpen": true,
+  "outsideKeepsPanelOpen": true
 }
 ```
