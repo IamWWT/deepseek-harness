@@ -7,6 +7,7 @@ import type { ComposerChainProps } from '@deepseek-ai/dsh-client-ui-conversation
 import { IconAgentsOutlineRegular } from '@deepseek-ai/dsh-client-ui-primitives/client'
 import { SubagentHeaderLineage } from './SubagentHeaderLineage.tsx'
 import { subagentActivities, type SubagentCatalogInjected } from './SubagentCatalog.tsx'
+import { SubagentRowActions, type SubagentRowActionsInjected } from './SubagentRowActions.tsx'
 import {
   SubagentReadOnlyComposer, type SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
@@ -32,6 +33,7 @@ declare module '@deepseek-ai/dsh-client-ui-slots/client' {
 
 export type { SubagentCatalogInjected } from './SubagentCatalog.tsx'
 export type { SubagentHeaderLineageProps } from './SubagentHeaderLineage.tsx'
+export type { SubagentRowActionsInjected, SubagentRowActionsProps } from './SubagentRowActions.tsx'
 export type {
   SubagentReadOnlyComposerProps, SubagentReadOnlyMatch,
 } from './SubagentReadOnlyComposer.tsx'
@@ -59,7 +61,7 @@ function SubagentActivityIcon(): ReactNode {
 
 /**
  * Register the breadcrumb switcher and panel tree, the activity source for
- * the Session island, and the read-only composer.
+ * the Session island with its row controls, and the read-only composer.
  * @param ctx - client root context.
  */
 export function apply(ctx: ClientContext): void {
@@ -118,16 +120,17 @@ export function apply(ctx: ClientContext): void {
   ctx.inject(['resources', 'sidebarRightTabs'], (scope) => {
     registerSidebarChat(scope, ctx.locale.bind(NS))
   })
+  const openChildAside = (address: SubagentAddress): void => {
+    ctx.sidebarRight.openResource(subagentChatAddress(address), {
+      kind: 'subagentchat',
+      preferNewPane: true,
+    })
+  }
   const catalogActions = (_parentSessionId: SessionId): SubagentCatalogInjected => ({
     openChild(address: SubagentAddress) {
       ctx.uiWorkspace.openSession(address)
     },
-    openChildAside(address: SubagentAddress) {
-      ctx.sidebarRight.openResource(subagentChatAddress(address), {
-        kind: 'subagentchat',
-        preferNewPane: true,
-      })
-    },
+    openChildAside,
     async prepareCatalog(parentSessionId: SessionId) {
       await ctx.sessions.refreshProjections(parentSessionId)
       const parent = ctx.sessions.list.getSnapshot().projectionsBySession[parentSessionId]
@@ -151,6 +154,16 @@ export function apply(ctx: ClientContext): void {
       name: 'conversation.session.panel.activity.icon',
       key: 'subagents',
     }, SubagentActivityIcon),
+  )
+  const rowActions: SubagentRowActionsInjected = { openChildAside }
+  ctx.slots.inject(
+    'conversation.session.panel.activity.item.actions',
+    () => ctx.slots.register({
+      name: 'conversation.session.panel.activity.item.actions',
+      key: 'subagents',
+      locale: NS,
+      inject: () => rowActions,
+    }, SubagentRowActions),
   )
   ctx.slots.inject(
     'conversation.session.header.lineage',

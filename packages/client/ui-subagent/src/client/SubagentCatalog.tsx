@@ -461,7 +461,7 @@ function lastTurnCompleted(summary: SessionSummary | undefined): boolean {
 }
 
 /** Resolve the display labels and mode phrase shared by the tree rows and flat activity rows. */
-function describeCatalogEntry(
+export function describeCatalogEntry(
   entry: SessionProjectionMap['subagentCatalog'][number],
   summary: SessionSummary | undefined,
   t: TranslateNS<typeof NS>,
@@ -471,7 +471,7 @@ function describeCatalogEntry(
   readonly modeLabel: string
 } {
   const description = entry.label || summary?.title
-  const name = entry.mode === 'continuable' || entry.mode === 'external' ? entry.name ?? entry.id : entry.id
+  const name = entryName(entry)
   let modeLabel: string
   if (entry.mode === 'external') modeLabel = t('mode.external')
   else if (entry.mode === 'unknown') modeLabel = t('mode.unknown')

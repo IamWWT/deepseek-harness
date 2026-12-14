@@ -56,7 +56,23 @@ kind: "package-reference"
 
 `conversation.session.panel.indicator` 列表中的角标共用开关图标右上角的一块 6×6 px 区域。开关定位容器，各贡献方绘制自己的标记。要画圆点，在自己的元素上设置 `position: absolute; inset: 0` 铺满容器，再设置底色、圆角，按需添加外圈。标记内的状态文字是开关无障碍名称的一部分；画圆点时，只在视觉上隐藏这段文字。没有状态要提示时返回 `null`；如果 `panelShown` 为真且标记只是重复面板里的信息，也返回 `null`。
 
-标记在这块区域内叠放，`order` 越高越靠上。「子智能体」（`10`）与「后台任务」（`20`）在任务运行且面板隐藏时显示蓝点。forge 套件的提醒点（`100`）使用警告色；只要有变更请求需要处理，面板打开时也会显示。
+会话岛是开关上说出运行中工作的那部分，名字取自 Apple 的「灵动岛」（Dynamic Island），意思相同：只有此刻正在进行的工作才会出现在这里，状态、已经结束的结果和等待读者处理的条目都不属于它。
+
+插件通过本包提供的 `sessionPanelActivities` 服务上报 Session 的工作。`ctx.sessionPanelActivities.register(activity)` 注册一项 `SessionPanelActivity`（在面板中显示为一个活动分栏，并可选出现在会话岛上），并返回由调用方放进自己的 `ctx.effect` 的释放函数；`id` 已被注册时抛出错误。还有其他贡献的插件在 `ctx.inject(['sessionPanelActivities'], ...)` 里注册，这样其他贡献不必等待面板。每项活动包含 `id`、`title()`、可选的 `order`（默认 `200`）、可选的 `uncounted`、可选的 `showOnIsland`（默认 `true`），以及 `observe(sessionId)`。其 16px 会话岛装饰图标注册到 keyed 插槽 `conversation.session.panel.activity.icon`（`key` 等于 `id`）；可选的单条活动项状态覆盖（如计算机操作应用图标或 `stopping` 等自定义子状态图标）注册到 `conversation.session.panel.activity.item.status`（`key: id`，owner props `{ itemId, status }`，未注册时回退到 `ActivityStatusIcon`）；可选的自定义悬停卡片正文（如等宽命令预览）注册到 `conversation.session.panel.activity.item.details`（`key: id`，owner props `{ itemId }`）；可选展开内容注册到 `conversation.session.panel.activity.item.content`（`key: id`，owner props `{ itemId }`，仅在该项展开时挂载）；可选的行尾控件（如[子智能体](../ui-subagent/README.zh.md)行的「在侧边栏打开」）注册到 `conversation.session.panel.activity.item.actions`（`key: id`，owner props `{ itemId, status, dismissOverlay }`）。该键被占用时，这些控件始终显示在该活动每一行的末端，取代 `goto` 右上箭头，位于停止按钮之后、`expand` 展开箭头之前，并处于整行按下区域之上；其中的普通 `button` 获得 24px 点击区、保持 16px 占位，图标为三级色、悬停时加深；条目对某一项不渲染内容时，该行不显示这一列。`observe` 返回 `ObservableSnapshot<readonly SessionPanelActivityItem[]>`，承载该 Session 当前完整的活动项列表；服务仅在开关或面板保持该 Session 期间订阅。每条活动项包含 `id`、`status`、`text`、可选的 `icon`（图片 URL，例如原生 PNG data URL，以 16px 图标替代默认状态图标；省略时回退到状态插槽或 `ActivityStatusIcon`），以及可选的 `time`（`number` 纪元毫秒以自动展示 `running` 的已运行时间与 `done`／`failed`／`canceled` 带「前」的紧凑相对时间、`string` 直接显示静态尾部文案且不启动计时器、`null` 完全隐藏时间显示，或 `undefined` 回退到首次观察到该状态的时刻以自动计算耗时）、`weight`（可选优先级权重，未指定时默认为 `1`）、`action`（互斥的 `{ kind: 'expand' }` 展开箭头或 `{ kind: 'goto', onClick }` 右上箭头）、`contextMenu`（可选的 `ContextMenuTarget`，绑定该行的右键、Shift+F10 与 ContextMenu 键）、`onStop`（支持悬停的指针设备上悬停显示，点击后变为纯文字「停止」的二次确认；返回的 Promise 未完成且该项仍处于活跃状态期间，行尾时间位置始终显示「正在停止」，即使原本不显示耗时，Promise 结束或该项不再处于活跃状态后即清除；若回调抛出异常、返回 `false` 或被拒绝则显示「无法停止」）与悬停 `details`。活跃项按 `attention`（展示文案为「需要处理」／“Action required”）→ `running` → `waiting` 排在已结束项（`done`、`failed`、`canceled`、`inactive`，按最近更新倒序）之前，组成单一平铺列表。通过标题收起的分栏不计入 10 项预算；手动展开已折叠分栏只展开该分栏被折叠的条目，不改变预算或其他分栏的折叠状态。当计入预算的活动项总数不超过 10 时，各计入预算的分栏全部展开且不显示折叠控件；超过 10 项时，面板检查在最多显示四条活跃项后至少可隐藏两项（保留活跃项 `> 5` 的阈值并避免单行折叠）的分栏，按被折叠项总权重由低到高依次折叠（权重相同时优先折叠面板中靠下的分栏），直到计入预算的可见项不超过 10 或没有可折叠分栏为止。被折叠的分栏最多显示四条活跃项，并在列表下方显示带前置折叠箭头的紧凑型「展开」／「收起」切换按钮，图标与文字分别与上方条目的图标列和名称列对齐（过长名称在行内以省略号截断并在悬停卡片中完整显示，展开内容与所属行之间留有 2px 间距）：
+
+| 状态 | 活动 |
+|---|---|
+| `running` | 正在运行 |
+| `attention` | 需要人工关注或处理 |
+| `waiting` | 正在等待触发条件、依赖或计划 |
+| `done` | 已正常完成或执行完毕 |
+| `failed` | 以失败结束 |
+| `canceled` | 已取消或应要求停止 |
+| `inactive` | 空闲或尚未开始：既不在运行，也不在等待 |
+
+图标、标题、列出哪些活动项以及每项的状态由各活动自己决定。会话岛只统计 `running` 或 `attention` 的活动项，其余不显示。每个活动在会话岛上的部分排在对应分栏在用户[分栏顺序](#section-order)中的位置，没有面板分栏的活动按注册顺序排在后面。设置了 `uncounted` 的活动上报没有数量可报的工作（例如单个进程），它的部分不显示数量。[子智能体](../ui-subagent/README.zh.md)和[后台任务](../ui-jobs/README.zh.md)注册了随包发布且默认显示在会话岛上的活动。
+
+只要有显示在会话岛上的活动存在进行中的工作，就有一段与文字同色的光晕沿开关的边框循环移动。面板可用且处于隐藏状态时，会话岛把面板图标换成若干部分：每个有进行中工作的活动占一部分，显示该活动的图标和数量（如有），各部分之间有分隔线。只有一个活动有进行中的工作时，图标和数量之间还显示它的标题；窗口宽度小于 768px 时不显示标题，因此没有数量的部分可能只剩图标。面板打开时本身就列着这些工作，而在 Chat 视图之外开关不可用时会话岛也隐藏，因此这两种状态下开关都在光晕下保持原图标。会话岛为没有进行中工作的活动保留一个收起的部分，因此所有变化都由样式表完成过渡：开关变宽或变窄，留下的部分滑到新位置，变化了的数量先放大再弹回原大小。系统设置为减少动态效果时，变化立即完成，边框保持静止。开关的无障碍名称包含每个标题和数量，例如「会话面板 子智能体 3，后台任务 2」。开关不绘制其他标记。
 
 各行共享同一外观，但不共享组件。分栏的组件或「环境」分栏的行条目自己写行的标记并标出各个部分，由面板的样式表统一排版，因此不同包的图标、文字与尾部区域对齐，而行里放什么由各包自己决定。
 
@@ -98,10 +114,17 @@ kind: "package-reference"
 | [`src/client/index.ts`](src/client/index.ts) | 字典、开关、面板、「环境」分栏与项目行 |
 | [`src/client/slots.ts`](src/client/slots.ts) | Slot 声明与组件 props |
 | [`src/client/visibility.ts`](src/client/visibility.ts) | 呈现方式、共享可见性状态、停靠探针与每个会话的停靠空间 |
-| [`src/client/sections.ts`](src/client/sections.ts) | 分栏名单投影、用户保存的顺序（「环境」固定第一），以及改变它的移动操作 |
-| [`src/client/SessionPanel.tsx`](src/client/SessionPanel.tsx) | 面板、停靠探针、分栏标题及其拖动排序，以及 Esc 处理 |
-| [`src/client/SessionPanelToggle.tsx`](src/client/SessionPanelToggle.tsx) | 标题栏开关及其角标 |
-| [`src/client/SessionPanel.module.css`](src/client/SessionPanel.module.css) | 面板的几何、停靠探针、向正文申请位置的规则，以及带标记的行的样式规则 |
+| [`src/client/sections.ts`](src/client/sections.ts) | 统一分栏名单投影、用户保存的顺序（「环境」固定第一），以及改变它的移动操作 |
+| [`src/client/SessionPanel.tsx`](src/client/SessionPanel.tsx) | 面板、停靠探针、可折叠分栏标题与仅手柄拖动排序、按权重折叠预算，以及 Esc 处理 |
+| [`src/client/ActivitySection.tsx`](src/client/ActivitySection.tsx) | 统一实时活动列表渲染、按权重自动折叠选择、自动计时、停止确认，以及悬停、抽屉与行尾控件接线 |
+| [`src/client/ActivitySection.module.css`](src/client/ActivitySection.module.css) | 活动行排版、停止胶囊显隐、行尾控件列、折叠切换对齐与展开内容间距 |
+| [`src/client/ActivityStatusIcon.tsx`](src/client/ActivityStatusIcon.tsx) | 七态活动状态图标组件（`running`、`attention`、`waiting`、`done`、`failed`、`canceled`、`inactive`） |
+| [`src/client/ActivityStatusIcon.module.css`](src/client/ActivityStatusIcon.module.css) | 语义状态图标颜色 |
+| [`src/client/SessionPanelToggle.tsx`](src/client/SessionPanelToggle.tsx) | 标题栏开关与会话岛的标记 |
+| [`src/client/glow.ts`](src/client/glow.ts) | 边框光晕的圆角矩形轨迹、缩放重映射与 Web Animation 控制器 |
+| [`src/client/activities.ts`](src/client/activities.ts) | `sessionPanelActivities` 服务、结构去重、回退时间戳与按会话条目缓存 |
+| [`src/client/island.ts`](src/client/island.ts) | 按分栏顺序推导的会话岛快照与引用稳定的进行中计数 |
+| [`src/client/SessionPanel.module.css`](src/client/SessionPanel.module.css) | 面板的几何、停靠探针、向正文申请位置的规则、分栏标题控件与带标记的行的样式规则 |
 | [`src/client/ProjectRow.tsx`](src/client/ProjectRow.tsx) | 工作目录行 |
 | [`src/client/PanelFold.tsx`](src/client/PanelFold.tsx) | 被收起列表的收起控件，以 Component Factory 提供 |
 | [`src/client/PanelDetails.tsx`](src/client/PanelDetails.tsx) | 行的悬停卡片里的详情，以 Component Factory 提供 |
