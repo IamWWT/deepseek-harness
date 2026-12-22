@@ -1146,12 +1146,15 @@ describe('real Loader composition', () => {
     // Every collection is dispatched with the Peer the render speaks for.
     expect(renderedFor).toEqual([peer, peer, peer])
 
-    // Tag-less fragments: head rows prepend, body rows append, and the
-    // boot-readiness tail lands after the last body row.
-    expect(renderIndexInjections('<main>x</main>', [
+    // Tag-less fragments: the browser preflight opens the document, head rows
+    // prepend after it, body rows append, and the boot-readiness tail lands
+    // after the last body row.
+    const fragment = renderIndexInjections('<main>x</main>', [
       { kind: 'script', placement: 'head', text: 'H' },
       { kind: 'script', placement: 'body', text: 'B' },
-    ])).toBe('<script>H</script><main>x</main><script>B</script>'
+    ])
+    expect(fragment.startsWith('<script>(function () {')).toBe(true)
+    expect(fragment.slice(fragment.indexOf('<script>H</script>'))).toBe('<script>H</script><main>x</main><script>B</script>'
       + '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withResolvers()).resolve()</script>')
   })
 

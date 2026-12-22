@@ -219,13 +219,15 @@ async function routeRequest(route: Promise<WebResourceRoute>, url: string, metho
   return { status: response.status, headers: Object.fromEntries(response.headers), body: Buffer.from(await response.arrayBuffer()) }
 }
 
-/** Execute the exact first inline script emitted by the Host boot rows. */
+/** Execute the inline ModuleLoader queue script emitted by the Host boot rows; the browser preflight script precedes it. */
 function injectedFacade(graph: WebBootGraph): { html: string; target: ClientModuleLoaderTarget } {
   const html = renderIndexInjections(
     '<html><head></head><body><script type="module" src="/index.js"></script></body></html>',
     bootInjections(graph),
   )
-  const source = /<head><script>([\s\S]*?)<\/script>/.exec(html)?.[1]
+  const source = [...html.matchAll(/<script>([\s\S]*?)<\/script>/g)]
+    .map(match => match[1])
+    .find(text => text?.includes('window.__ModuleLoader__='))
   if (source === undefined) throw new Error('missing injected ModuleLoader facade script')
   const window: { __ModuleLoader__?: ClientModuleLoaderTarget } = {}
   runInNewContext(source, { window })

@@ -8,6 +8,7 @@
  * `tapIndex`, which runs after row rendering.
  */
 
+import { PREFLIGHT_MARKUP } from './preflight.ts'
 import type { IndexInjection, IndexInjectionPlacement } from './types.ts'
 
 export type { IndexInjection, IndexInjectionPlacement } from './types.ts'
@@ -71,12 +72,15 @@ const READY_MARKUP = '<script>(globalThis.__DSH_BOOT_READY__ ??= Promise.withRes
  * Render rows into an index.html body: head rows immediately after the
  * opening head tag, body rows immediately after the opening body tag, each
  * group in table order, and the boot-readiness tail after the last body row.
+ * The browser preflight ({@link PREFLIGHT_MARKUP}) always opens the head, so
+ * its capability-guarded fills and the CSS anchor-positioning fallback run
+ * before the module-loader queue, the boot graph global and any module script.
  * @param html - the raw index.html body.
  * @param rows - the collected injection table.
- * @returns the html with every row rendered.
+ * @returns the html with the preflight and every row rendered.
  */
 export function renderIndexInjections(html: string, rows: readonly IndexInjection[]): string {
-  let head = ''
+  let head = PREFLIGHT_MARKUP
   let body = ''
   for (const row of rows) {
     const rendered = renderRow(row)
