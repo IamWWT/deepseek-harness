@@ -149,7 +149,7 @@ describe('subagent sibling messages', () => {
     const b = await running(ctx, await start(ctx, parent, 'b'))
     const content = [{ type: 'text' as const, text: 'new job' }]
     const options = { signal, isreset: true }
-    await expect(ctx.subagents.sendMessage(parent, b.id, content, options)).rejects.toMatchObject({ code: 'INPUT_CLOSED' })
+    await expect(ctx.subagents.sendMessage(parent, b.id, content, options)).rejects.toMatchObject({ code: 'DRAINING' })
     await expect(ctx.subagents.sendMessage(a, b.id, content, options)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
     await expect(ctx.subagents.sendMessage(a, parent.id, content, options)).rejects.toMatchObject({ code: 'UNAUTHORIZED' })
   })
