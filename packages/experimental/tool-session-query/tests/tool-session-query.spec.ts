@@ -23,30 +23,30 @@ import PersistedSessionDataService from '@deepseek-ai/dsh-session-data-persisted
 import SessionProjectionRegistry from '@deepseek-ai/dsh-session-projection'
 import SessionQueryEngine, {
   SessionQueryError,
-  SessionSearchCursor as brandSessionSearchCursor,
-  type SessionSearchCursor,
-  type SessionEventSearchHit,
-  type SessionEventSearchPage,
-  type SessionEventSearchRequest,
   type SessionLineageNode,
-  type SessionSearchExecContext,
-  type SessionSearchHit,
-  type SessionSearchPage,
-  type SessionSearchRequest,
   type SessionTitleObservationResult,
 } from '@deepseek-ai/dsh-session-query'
+import SessionSearchService, {
+  SESSION_SEARCH_FIELDS,
+  SessionSearchError,
+  type SessionSearchCapabilities,
+  type SessionSearchMatch,
+  type SessionSearchField,
+  type SessionSearchOptions,
+  type SessionSearchQuery,
+  type SessionSearchResult,
+  type SessionSearchSessionHit,
+  type SessionSearchStreamFrame,
+  type SessionSearchWithinQuery,
+  type SessionSearchWithinResult,
+} from '@deepseek-ai/dsh-session-search'
 import SystemPrompt from '@deepseek-ai/dsh-system-prompt'
 import ToolRuntime, { type ToolExecutionResult } from '@deepseek-ai/dsh-tools'
 import type { Config as ToolSessionQueryConfig } from '@deepseek-ai/dsh-tool-session-query'
 import * as ToolSessionQuery from '@deepseek-ai/dsh-tool-session-query'
-import {
-  DEFAULT_SEARCH_INDEX_BUDGET_MS,
-  SEARCH_ANSWER_DEADLINE_MS,
-  SEARCH_TITLE_READ_LIMIT,
-} from '../src/budget.ts'
 import { checkpointRowsOf, createLiveSession } from '@deepseek-ai/dsh-agent-loop-testkit'
 
-declare module '@deepseek-ai/dsh-llm' {
+declare module '@deepseek-ai/dsh-llm/types' {
   interface MessageSourceMap {
     'test': { kind: 'test' } & ContextFormed
   }
@@ -59,6 +59,7 @@ afterEach(async () => {
   vi.restoreAllMocks()
   for (const ctx of activeContexts.splice(0)) await ctx.fiber.dispose()
   FakeQuery.reset()
+  FakeSearch.reset()
 })
 
 function header(id: string, cwd: string | undefined, createdAt = 1, parentSession?: SessionIdValue): SessionHeader {
@@ -110,86 +111,87 @@ function sessionHit(
   cwd: string | undefined,
   text = 'needle excerpt',
   parentSession?: SessionIdValue,
-): SessionSearchHit {
+): SessionSearchSessionHit {
   return {
-    header: header(id, cwd, 100, parentSession),
-    live: true,
-    persisted: false,
-    bestMatch: {
-      sessionId: brandString<SessionId>(id),
-      seq: SessionSeq(4),
-      type: 'assistant/message',
-      time: 200,
-      surface: 'current',
-      snippet: text,
-    },
+    sessionId: brandString<SessionId>(id),
+    ...cwd === undefined ? {} : { cwd },
+    createdAt: 100,
+    ...parentSession === undefined ? {} : { parentSession },
+    match: { field: 'response', seq: SessionSeq(4), time: 200, snippet: text, highlights: [] },
   }
 }
 
-function eventHit(sessionId: SessionIdValue, seq: SessionSeq, text = 'needle excerpt'): SessionEventSearchHit {
-  return {
-    sessionId,
-    seq,
-    type: 'user/message',
-    time: 200 + seq,
-    surface: 'current',
-    snippet: text,
+function eventHit(seq: SessionSeq, text = 'needle excerpt'): SessionSearchMatch {
+  return { seq, field: 'response', time: 200 + seq, snippet: text, highlights: [] }
+}
+
+/** Search answers may omit `hasMore`; the fake reports `false` for them. */
+type SearchAnswer = Omit<SessionSearchResult, 'hasMore' | 'complete'> & { readonly hasMore?: boolean; readonly complete?: boolean }
+type WithinAnswer = Omit<SessionSearchWithinResult, 'hasMore' | 'complete'> & { readonly hasMore?: boolean; readonly complete?: boolean }
+
+class FakeSearch extends SessionSearchService {
+  static sessionSearch: (query: SessionSearchQuery, options?: SessionSearchOptions) => Promise<SearchAnswer> =
+    () => Promise.resolve({ items: [] })
+
+  static eventSearch: (query: SessionSearchWithinQuery, options?: SessionSearchOptions) => Promise<WithinAnswer> =
+    query => Promise.resolve({ sessionId: query.sessionId, cwd: '/work', items: [] })
+
+  static enabled = true
+  static maxLimit = 100
+  static indexedFields: readonly SessionSearchField[] = SESSION_SEARCH_FIELDS
+  static sessionRequests: SessionSearchQuery[] = []
+  static eventRequests: SessionSearchWithinQuery[] = []
+  static searchSignals: Array<AbortSignal | undefined> = []
+
+  static reset(): void {
+    this.sessionSearch = () => Promise.resolve({ items: [] })
+    this.eventSearch = query => Promise.resolve({ sessionId: query.sessionId, cwd: '/work', items: [] })
+    this.enabled = true
+    this.maxLimit = 100
+    this.indexedFields = SESSION_SEARCH_FIELDS
+    this.sessionRequests = []
+    this.eventRequests = []
+    this.searchSignals = []
+  }
+
+  override capabilities(): SessionSearchCapabilities {
+    return {
+      enabled: FakeSearch.enabled,
+      indexedFields: FakeSearch.indexedFields,
+      maxLimit: FakeSearch.maxLimit,
+    }
+  }
+
+  override async *stream(query: SessionSearchQuery, options?: SessionSearchOptions): AsyncIterable<SessionSearchStreamFrame> {
+    FakeSearch.sessionRequests.push(query)
+    FakeSearch.searchSignals.push(options?.signal)
+    const answer = await FakeSearch.sessionSearch(query, options)
+    yield { type: 'matches', items: answer.items }
+    yield { type: 'done', hasMore: answer.hasMore ?? false, complete: answer.complete ?? true }
+  }
+
+  override async searchSession(query: SessionSearchWithinQuery, options?: SessionSearchOptions): Promise<SessionSearchWithinResult> {
+    FakeSearch.eventRequests.push(query)
+    FakeSearch.searchSignals.push(options?.signal)
+    const answer = await FakeSearch.eventSearch(query, options)
+    return { ...answer, hasMore: answer.hasMore ?? false, complete: answer.complete ?? true }
   }
 }
 
 class FakeQuery extends SessionQueryEngine {
-  static sessionSearch: (
-    request: SessionSearchRequest,
-    exec?: SessionSearchExecContext,
-  ) => Promise<SessionSearchPage<SessionSearchHit>> = () => Promise.resolve({ items: [] })
-
-  static eventSearch: (
-    request: SessionEventSearchRequest,
-    exec?: SessionSearchExecContext,
-  ) => Promise<SessionEventSearchPage> = request => Promise.resolve({
-    session: header(request.sessionId, '/work'),
-    items: [],
-  })
-
-  static sessionRequests: SessionSearchRequest[] = []
-  static eventRequests: SessionEventSearchRequest[] = []
-  static searchSignals: Array<AbortSignal | undefined> = []
-  static searchBudgets: Array<number | undefined> = []
   static titles = new Map<SessionIdValue, string | Error>()
 
   static reset(): void {
-    this.sessionSearch = () => Promise.resolve({ items: [] })
-    this.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [],
-    })
-    this.sessionRequests = []
-    this.eventRequests = []
-    this.searchSignals = []
-    this.searchBudgets = []
     this.titles = new Map()
   }
 
-  override searchSessions(
-    request: SessionSearchRequest,
-    exec?: SessionSearchExecContext,
-  ): Promise<SessionSearchPage<SessionSearchHit>> {
-    FakeQuery.sessionRequests.push(request)
-    FakeQuery.searchSignals.push(exec?.signal)
-    FakeQuery.searchBudgets.push(exec?.indexBudgetMs)
-    return FakeQuery.sessionSearch(request, exec)
+  override searchSessions(): Promise<never> {
+    return Promise.reject(new Error('the model tools search through ctx.sessionSearch'))
   }
 
-  override searchEvents(
-    request: SessionEventSearchRequest,
-    exec?: SessionSearchExecContext,
-  ): Promise<SessionEventSearchPage> {
-    FakeQuery.eventRequests.push(request)
-    FakeQuery.searchSignals.push(exec?.signal)
-    FakeQuery.searchBudgets.push(exec?.indexBudgetMs)
-    return FakeQuery.eventSearch(request, exec)
+  override searchEvents(): Promise<never> {
+    return Promise.reject(new Error('the model tools search through ctx.sessionSearch'))
   }
-
   override async readTitleSnapshots(
     sessionIds: readonly SessionIdValue[],
     signal?: AbortSignal,
@@ -245,6 +247,7 @@ async function mount(
   await ctx.plugin(NativeToolRegistry)
   if (enforceTimeout) await ctx.plugin(TimeoutPolicy)
   await ctx.plugin(FakeQuery)
+  await ctx.plugin(FakeSearch)
   const fiber = await ctx.plugin(ToolSessionQuery, config)
   const caller = await createSession(ctx, 'caller', callerCwd ?? undefined, 10)
   openStep(caller)
@@ -290,6 +293,8 @@ describe('registration and schemas', () => {
     expect(mounted.ctx.tools.get('session_trace')?.timeoutMs).toBeUndefined()
     for (const name of ['session_search', 'session_event_search', 'session_trace', 'session_event_trace', 'session_event_read']) expect(mounted.ctx.tools.get(name)?.host).toBe('independent')
     const parallelArgs: Record<string, unknown> = {
+      session_search: { query: 'q' },
+      session_event_search: { query: 'q' },
       session_trace: {},
       session_event_trace: { seq: 0 },
       session_event_read: { seq: 0 },
@@ -326,11 +331,11 @@ describe('registration and schemas', () => {
       .not.toContain('tool:session-query')
   })
 
-  it('keeps generation-bound searches exclusive while exact observations remain parallel', async () => {
+  it('runs every read-only search and observation in parallel with sibling calls', async () => {
     const mounted = await mount()
     const classifications = [
-      ['session_search', { query: 'q' }, 'exclusive'],
-      ['session_event_search', { query: 'q' }, 'exclusive'],
+      ['session_search', { query: 'q' }, 'parallel'],
+      ['session_event_search', { query: 'q' }, 'parallel'],
       ['session_trace', {}, 'parallel'],
       ['session_event_trace', { seq: 0 }, 'parallel'],
       ['session_event_read', { seq: 0 }, 'parallel'],
@@ -375,11 +380,8 @@ describe('input validation and translation', () => {
     [{ query: 'bad\0query' }, 'SESSION_QUERY_INVALID_QUERY'],
     [{ query: 'q', session_ids: [] }, 'SESSION_QUERY_INVALID_FILTER'],
     [{ query: 'q', parent_session_ids: [] }, 'SESSION_QUERY_INVALID_FILTER'],
-    [{ query: 'q', availability: [] }, 'SESSION_QUERY_INVALID_FILTER'],
-    [{ query: 'q', availability: ['archived'] }, 'INVALID_ARGS'],
-    [{ query: 'q', event_types: [] }, 'SESSION_QUERY_INVALID_FILTER'],
-    [{ query: 'q', event_surfaces: [] }, 'SESSION_QUERY_INVALID_FILTER'],
-    [{ query: 'q', event_surfaces: ['hidden'] }, 'INVALID_ARGS'],
+    [{ query: 'q', fields: [] }, 'SESSION_QUERY_INVALID_FILTER'],
+    [{ query: 'q', fields: ['user-message'] }, 'INVALID_ARGS'],
     [{ query: 'q', event_seq_from: -1 }, 'SESSION_QUERY_INVALID_FILTER'],
     [{ query: 'q', event_seq_to: Number.MAX_SAFE_INTEGER + 1 }, 'SESSION_QUERY_INVALID_FILTER'],
     [{ query: 'q', event_seq_from: 2, event_seq_to: 1 }, 'SESSION_QUERY_INVALID_FILTER'],
@@ -403,7 +405,7 @@ describe('input validation and translation', () => {
     expect(errorCode(result)).toBe(code)
   })
 
-  it('normalizes the query and compiles inclusive session/event filters with one parent OR clause', async () => {
+  it('normalizes the query and sends workspace-scoped filters with one parent clause', async () => {
     const mounted = await mount()
     await createSession(mounted.ctx, 'parent', '/work')
     await mounted.call('session_search', {
@@ -413,42 +415,24 @@ describe('input validation and translation', () => {
       created_at_to: '2026-07-24T01:00:00+08:00',
       parent_session_ids: ['parent'],
       include_root_sessions: true,
-      availability: ['live'],
+      fields: ['thinking', 'tool-call', 'thinking'],
       event_seq_from: 2,
       event_seq_to: 9,
       event_time_from: '2026-07-24T00:00:00Z',
       event_time_to: '2026-07-24T01:00:00Z',
-      event_types: ['plugin/open-event'],
-      event_surfaces: ['shadowed'],
     })
-    expect(FakeQuery.sessionRequests).toHaveLength(1)
-    expect(FakeQuery.sessionRequests[0]).toEqual({
+    expect(FakeSearch.sessionRequests).toEqual([{
       query: 'alpha beta',
-      // One page per provider round trip, sized by the deployment cap rather
-      // than by the model or the provider default.
+      scope: { kind: 'workspace', paths: ['/work'] },
+      excludeSessionIds: ['caller'],
       limit: 100,
-      sessionFilters: [
-        { kind: 'id', values: ['a', 'b'] },
-        {
-          kind: 'created-at',
-          from: Date.parse('2026-07-24T00:00:00+08:00'),
-          to: Date.parse('2026-07-24T01:00:00+08:00'),
-        },
-        { kind: 'availability', values: ['live'] },
-        { kind: 'parent', values: ['parent', null] },
-        { kind: 'cwd', values: ['/work'] },
-      ],
-      eventFilters: [
-        { kind: 'seq', from: 2, to: 9 },
-        {
-          kind: 'time',
-          from: Date.parse('2026-07-24T00:00:00Z'),
-          to: Date.parse('2026-07-24T01:00:00Z'),
-        },
-        { kind: 'type', values: ['plugin/open-event'] },
-        { kind: 'surface', values: ['shadowed'] },
-      ],
-    })
+      includeSessionIds: ['a', 'b'],
+      fields: ['thinking', 'tool-call'],
+      parentSessions: ['parent', null],
+      createdAt: { from: Date.parse('2026-07-24T00:00:00+08:00'), to: Date.parse('2026-07-24T01:00:00+08:00') },
+      eventTime: { from: Date.parse('2026-07-24T00:00:00Z'), to: Date.parse('2026-07-24T01:00:00Z') },
+      eventSeq: { from: 2, to: 9 },
+    }])
   })
 
   it.each([
@@ -457,42 +441,26 @@ describe('input validation and translation', () => {
     ['three fractional digits', '2026-07-24T00:00:00.123Z', 123],
   ])('normalizes %s into an exact integer epoch-millisecond filter', async (_case, value, offset) => {
     const mounted = await mount()
-    await mounted.call('session_search', {
-      query: 'q',
-      created_at_from: value,
-    })
-    const expected = Date.parse('2026-07-24T00:00:00.000Z') + offset
-    expect(Number.isFinite(expected)).toBe(true)
-    expect(FakeQuery.sessionRequests[0]?.sessionFilters).toContainEqual({
-      kind: 'created-at',
-      from: expected,
-    })
+    await mounted.call('session_search', { query: 'q', created_at_from: value })
+    expect(FakeSearch.sessionRequests[0]?.createdAt).toEqual({ from: Date.parse('2026-07-24T00:00:00.000Z') + offset })
   })
 
-  it('maps exact same-millisecond decimal bounds to adjacent numeric values without collapsing the interval', async () => {
+  it('rounds sub-millisecond bounds inward to the whole milliseconds the index stores', async () => {
     const mounted = await mount()
     const base = Date.parse('2026-07-24T00:00:00.000Z')
-    const result = await mounted.call('session_search', {
+    const inside = await mounted.call('session_search', {
       query: 'q',
-      created_at_from: '2026-07-24T00:00:00.12300001Z',
+      created_at_from: '2026-07-24T00:00:00.12200001Z',
       created_at_to: '2026-07-24T08:00:00.1239999+08:00',
     })
-
-    expect(result.isError).toBe(false)
-    expect(text(result)).toContain('No prior session matches found.')
-    const range = FakeQuery.sessionRequests[0]?.sessionFilters
-      ?.find(filter => filter.kind === 'created-at')
-    expect(range).toBeDefined()
-    if (range?.kind !== 'created-at' || range.from === undefined || range.to === undefined) {
-      throw new Error('expected complete created-at range')
-    }
-    expect(Number.isFinite(range.from)).toBe(true)
-    expect(Number.isFinite(range.to)).toBe(true)
-    expect(range.from).toBeGreaterThan(base + 123)
-    expect(range.from).toBeLessThan(base + 124)
-    expect(range.to).toBeGreaterThan(base + 123)
-    expect(range.to).toBeLessThan(base + 124)
-    expect(range.from).toBeLessThan(range.to)
+    expect(inside.isError).toBe(false)
+    expect(FakeSearch.sessionRequests[0]?.createdAt).toEqual({ from: base + 123, to: base + 123 })
+    const between = await mounted.call('session_search', {
+      query: 'q',
+      created_at_from: '2026-07-24T00:00:00.12300001Z',
+      created_at_to: '2026-07-24T00:00:00.1239Z',
+    })
+    expect(text(between)).toContain('No prior session matches found.')
   })
 
   it('rejects exact bounds reversed only below one millisecond before calling the provider', async () => {
@@ -502,9 +470,8 @@ describe('input validation and translation', () => {
       created_at_from: '2026-07-24T00:00:00.12300002Z',
       created_at_to: '2026-07-24T00:00:00.12300001Z',
     })
-
     expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_FILTER')
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
   })
 
   it('compares unequal-length exact remainders with implicit trailing decimal zeroes', async () => {
@@ -515,7 +482,6 @@ describe('input validation and translation', () => {
       created_at_to: '2026-07-24T00:00:00.12311Z',
     })
     expect(ordered.isError).toBe(false)
-
     const reversed = await mounted.call('session_search', {
       query: 'q',
       created_at_from: '2026-07-24T00:00:00.12311Z',
@@ -531,58 +497,42 @@ describe('input validation and translation', () => {
       created_at_from: '2026-07-24T00:00:00.1230000100Z',
       created_at_to: '2026-07-24T00:00:00.12300001Z',
     })
-
     expect(result.isError).toBe(false)
-    expect(FakeQuery.sessionRequests).toHaveLength(1)
   })
 
-  it('maps fractional bounds correctly across zero and for negative pre-epoch milliseconds', async () => {
+  it('drops pre-epoch lower bounds and answers pre-epoch upper bounds without searching', async () => {
     const mounted = await mount()
     await mounted.call('session_search', {
       query: 'q',
-      created_at_from: '1970-01-01T00:00:00.0000001Z',
-      event_time_to: '1969-12-31T23:59:59.9999999Z',
+      created_at_from: '1969-12-31T23:59:59.000Z',
+      event_time_from: '1970-01-01T00:00:00.0000001Z',
     })
-    expect(FakeQuery.sessionRequests[0]?.sessionFilters).toContainEqual({
-      kind: 'created-at',
-      from: Number.MIN_VALUE,
-    })
-    expect(FakeQuery.sessionRequests[0]?.eventFilters).toContainEqual({
-      kind: 'time',
-      to: -Number.MIN_VALUE,
-    })
+    expect(FakeSearch.sessionRequests[0]).not.toHaveProperty('createdAt.from')
+    expect(FakeSearch.sessionRequests[0]?.eventTime).toEqual({ from: 1 })
 
-    await mounted.call('session_event_search', {
-      query: 'q',
-      time_from: '1969-12-31T23:59:59.87600001Z',
-      time_to: '1969-12-31T19:59:59.8769999-04:00',
-    })
-    const range = FakeQuery.eventRequests[0]?.filters?.find(filter => filter.kind === 'time')
-    expect(range).toBeDefined()
-    if (range?.kind !== 'time' || range.from === undefined || range.to === undefined) {
-      throw new Error('expected complete event time range')
-    }
-    expect(range.from).toBeGreaterThan(-124)
-    expect(range.from).toBeLessThan(-123)
-    expect(range.to).toBeGreaterThan(-124)
-    expect(range.to).toBeLessThan(-123)
-    expect(range.from).toBeLessThan(range.to)
+    const before = await mounted.call('session_search', { query: 'q', event_time_to: '1969-12-31T23:59:59.000Z' })
+    expect(text(before)).toBe('No prior session matches found.')
+    const created = await mounted.call('session_search', { query: 'q', created_at_to: '1969-12-31T23:59:59.000Z' })
+    expect(text(created)).toBe('No prior session matches found.')
+    const events = await mounted.call('session_event_search', { query: 'q', time_to: '1969-12-31T23:59:59.000Z' })
+    expect(text(events)).toContain('No prior event matches found.')
+    expect(FakeSearch.sessionRequests).toHaveLength(1)
+    expect(FakeSearch.eventRequests).toEqual([])
+
+    await mounted.call('session_event_search', { query: 'q', fields: ['title'], time_from: '1969-12-31T23:59:59.000Z', time_to: '1970-01-01T00:00:01Z' })
+    expect(FakeSearch.eventRequests[0]).toMatchObject({ fields: ['title'], time: { to: 1000 } })
+    expect(FakeSearch.eventRequests[0]).not.toHaveProperty('time.from')
   })
 
   it('rejects a normalized timestamp when the platform parser cannot produce a finite value', async () => {
     const mounted = await mount()
     vi.spyOn(Date, 'parse').mockReturnValueOnce(Number.NaN)
-
-    const result = await mounted.call('session_search', {
-      query: 'q',
-      created_at_from: '2026-07-24T00:00:00.123456Z',
-    })
-
+    const result = await mounted.call('session_search', { query: 'q', created_at_from: '2026-07-24T00:00:00.123456Z' })
     expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_FILTER')
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
   })
 
-  it('compiles one-sided timestamps and independent root/parent clauses', async () => {
+  it('sends one-sided bounds and independent root or parent filters', async () => {
     const mounted = await mount()
     await createSession(mounted.ctx, 'parent', '/work')
     await mounted.call('session_search', {
@@ -591,27 +541,14 @@ describe('input validation and translation', () => {
       include_root_sessions: true,
       event_time_to: '2000-02-29T00:00Z',
     })
-    expect(FakeQuery.sessionRequests[0]?.sessionFilters).toContainEqual({
-      kind: 'created-at',
-      from: Date.parse('2024-02-29T00:00Z'),
+    expect(FakeSearch.sessionRequests[0]).toMatchObject({
+      createdAt: { from: Date.parse('2024-02-29T00:00Z') },
+      parentSessions: [null],
+      eventTime: { to: Date.parse('2000-02-29T00:00Z') },
     })
-    expect(FakeQuery.sessionRequests[0]?.sessionFilters).toContainEqual({
-      kind: 'parent',
-      values: [null],
-    })
-    expect(FakeQuery.sessionRequests[0]?.eventFilters).toContainEqual({
-      kind: 'time',
-      to: Date.parse('2000-02-29T00:00Z'),
-    })
-
-    await mounted.call('session_search', {
-      query: 'q',
-      parent_session_ids: ['parent'],
-    })
-    expect(FakeQuery.sessionRequests[1]?.sessionFilters).toContainEqual({
-      kind: 'parent',
-      values: ['parent'],
-    })
+    await mounted.call('session_search', { query: 'q', parent_session_ids: ['parent'], event_seq_from: 3 })
+    expect(FakeSearch.sessionRequests[1]).toMatchObject({ parentSessions: ['parent'], eventSeq: { from: 3 } })
+    expect(FakeSearch.sessionRequests[1]).not.toHaveProperty('eventSeq.to')
   })
 })
 
@@ -653,7 +590,7 @@ describe('workspace authority and lineage redaction', () => {
       20,
       hiddenParent.id,
     )
-    FakeQuery.sessionSearch = () => Promise.resolve({
+    FakeSearch.sessionSearch = () => Promise.resolve({
       items: [sessionHit(visibleChild.id, '/work', 'must not be discoverable', hiddenParent.id)],
     })
 
@@ -667,9 +604,9 @@ describe('workspace authority and lineage redaction', () => {
     })
 
     expect(hidden).toEqual(missing)
-    expect(text(hidden)).toBe('No prior session matches found.\n\npartial: false | titles_read: 0 (truncated: false)')
+    expect(text(hidden)).toBe('No prior session matches found.')
     expect(JSON.stringify(hidden)).not.toContain(visibleChild.id)
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
   })
 
   it('deduplicates parent guesses and sends only authorized parents plus the root marker', async () => {
@@ -693,12 +630,10 @@ describe('workspace authority and lineage redaction', () => {
       include_root_sessions: true,
     })
 
-    const parentValues = FakeQuery.sessionRequests.map(request =>
-      request.sessionFilters?.find(filter => filter.kind === 'parent'))
-    expect(parentValues).toEqual([
-      { kind: 'parent', values: [visible.id, null] },
-      { kind: 'parent', values: [null] },
-      { kind: 'parent', values: [null] },
+    expect(FakeSearch.sessionRequests.map(request => request.parentSessions)).toEqual([
+      [visible.id, null],
+      [null],
+      [null],
     ])
   })
 
@@ -715,8 +650,46 @@ describe('workspace authority and lineage redaction', () => {
       parent_session_ids: [requested],
     })
 
-    expect(text(result)).toBe('No prior session matches found.\n\npartial: false | titles_read: 0 (truncated: false)')
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(text(result)).toBe('No prior session matches found.')
+    expect(FakeSearch.sessionRequests).toEqual([])
+  })
+
+  it('tells the model that an empty result may be partial when stored history is missing', async () => {
+    const mounted = await mount()
+    FakeSearch.sessionSearch = () => Promise.resolve({ items: [], complete: false })
+    const result = await mounted.call('session_search', { query: 'needle' })
+    expect(text(result)).toBe([
+      'No prior session matches found.',
+      '',
+      'The search index covers only part of the stored history. Some matches may be missing.',
+    ].join('\n'))
+  })
+
+  it('searches only indexed fields and names them when none of the requested fields is indexed', async () => {
+    const mounted = await mount()
+    FakeSearch.indexedFields = ['title', 'prompt', 'response']
+    await mounted.call('session_search', { query: 'needle', fields: ['prompt', 'tool-result'] })
+    expect(FakeSearch.sessionRequests.at(-1)?.fields).toEqual(['prompt'])
+    await mounted.call('session_event_search', { query: 'needle', fields: ['response', 'tool-result'] })
+    expect(FakeSearch.eventRequests.at(-1)?.fields).toEqual(['response'])
+    for (const name of ['session_search', 'session_event_search']) {
+      const result = await mounted.call(name, { query: 'needle', fields: ['tool-result'] })
+      expect(text(result)).toBe('Error: none of the requested fields is indexed in this deployment; indexed fields: title, prompt, response')
+    }
+    expect(FakeSearch.sessionRequests).toHaveLength(1)
+    expect(FakeSearch.eventRequests).toHaveLength(1)
+  })
+
+  it('tells the model that an event search may miss events when stored history is missing', async () => {
+    const mounted = await mount()
+    const note = 'The search index covers only part of the stored history. Some matches may be missing.'
+    FakeSearch.eventSearch = query => Promise.resolve({ sessionId: query.sessionId, cwd: '/work', items: [], complete: false })
+    expect(text(await mounted.call('session_event_search', { query: 'needle' }))).toContain(`No prior event matches found.\n\n${note}`)
+    FakeSearch.eventSearch = query => Promise.resolve({
+      sessionId: query.sessionId, cwd: '/work', complete: false,
+      items: [{ seq: SessionSeq(1), field: 'response', time: 1, snippet: 'needle', highlights: [] }],
+    })
+    expect(text(await mounted.call('session_event_search', { query: 'needle' })).endsWith(`Snippet: needle\n\n${note}`)).toBe(true)
   })
 
   it('validates every other search filter before parent preauthorization', async () => {
@@ -731,7 +704,7 @@ describe('workspace authority and lineage redaction', () => {
 
     expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_FILTER')
     expect(filterSessions).not.toHaveBeenCalled()
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
   })
 
   it('sanitizes parent preauthorization failures without calling search', async () => {
@@ -751,7 +724,7 @@ describe('workspace authority and lineage redaction', () => {
     expect(text(result)).toBe('Error: session query operation failed')
     expect(JSON.stringify(result)).not.toContain(secret)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(secret))
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
   })
 
   it('sanitizes direct-target authorization failures before event search', async () => {
@@ -772,7 +745,7 @@ describe('workspace authority and lineage redaction', () => {
     expect(text(result)).toBe('Error: session query operation failed')
     expect(JSON.stringify(result)).not.toContain(secret)
     expect(warn).toHaveBeenCalledWith(expect.stringContaining(secret))
-    expect(FakeQuery.eventRequests).toEqual([])
+    expect(FakeSearch.eventRequests).toEqual([])
   })
 
   it('preserves parent-preauthorization cancellation and waits for cleanup without logging it', async () => {
@@ -818,7 +791,7 @@ describe('workspace authority and lineage redaction', () => {
 
     expect(settled).toBe(false)
     expect(active).toBe(true)
-    expect(FakeQuery.sessionRequests).toEqual([])
+    expect(FakeSearch.sessionRequests).toEqual([])
 
     cleanup.resolve(undefined)
     const result = await pending
@@ -1132,8 +1105,6 @@ describe('workspace authority and lineage redaction', () => {
       '  - branch-nested — untitled | 1970-01-01T00:00:00.040Z | live',
       '  - [outside workspace subtree]',
       '- branch-last — untitled | 1970-01-01T00:00:00.070Z | live',
-      '',
-      'titlesTruncated: false | titles_read: 4',
     ].join('\n'))
     expect(titleReads).toEqual([target.id, firstId, nestedId, lastId])
   })
@@ -1188,9 +1159,10 @@ describe('workspace authority and lineage redaction', () => {
     )
     const movedHeader = header(target.id, '/outside')
 
-    FakeQuery.eventSearch = () => Promise.resolve({
-      session: movedHeader,
-      items: [eventHit(target.id, SessionSeq(0), 'secret event hit')],
+    FakeSearch.eventSearch = () => Promise.resolve({
+      sessionId: movedHeader.id,
+      cwd: movedHeader.cwd as string,
+      items: [eventHit(SessionSeq(0), 'secret event hit')],
     })
     const search = await mounted.call('session_event_search', {
       session_id: target.id,
@@ -1223,26 +1195,21 @@ describe('workspace authority and lineage redaction', () => {
     expect(errorCode(await mounted.call('session_event_read', { session_id: target.id, seq: 0 })))
       .toBe('SESSION_QUERY_TOOL_UNAUTHORIZED')
 
-    FakeQuery.sessionSearch = () => Promise.resolve({
-      items: [sessionHit(target.id, '/work', 'safe hit')],
-    })
-    vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots').mockResolvedValueOnce([{
-      sessionId: target.id,
-      status: 'fulfilled',
-      value: {
-        session: movedHeader,
-        title: {
-          title: 'secret moved title',
-          messageSeqs: [],
-          source: { kind: 'fallback' },
-          eventSeq: SessionSeq(0),
-          updatedAt: 1,
-        },
-      },
-    }])
-    const titled = await mounted.call('session_search', { query: 'safe' })
-    expect(errorCode(titled)).toBe('SESSION_QUERY_TOOL_UNAUTHORIZED')
-    expect(text(titled)).not.toContain('secret moved title')
+    // A search hit the current metadata cannot place in the workspace is omitted; the rest of the page still renders.
+    const outside = await createSession(mounted.ctx, 'moved-search-hit', '/outside')
+    const kept = await createSession(mounted.ctx, 'kept-search-hit', '/work')
+    for (const id of [outside.id, 'missing-hit']) {
+      FakeSearch.sessionSearch = () => Promise.resolve({
+        items: [{ ...sessionHit(id, '/work', 'secret excerpt'), title: 'secret title' }, sessionHit(kept.id, '/work', 'kept excerpt')],
+      })
+      const filtered = await mounted.call('session_search', { query: 'needle' })
+      expect(filtered.isError).toBe(false)
+      expect(text(filtered)).toContain('Session kept-search-hit — untitled')
+      expect(text(filtered)).not.toContain(id)
+      expect(text(filtered)).not.toContain('secret')
+    }
+    FakeSearch.sessionSearch = () => Promise.resolve({ items: [sessionHit('missing-hit', '/work', 'secret excerpt')] })
+    expect(text(await mounted.call('session_search', { query: 'needle' }))).toBe('No prior session matches found.')
   })
 
   it('rejects a default self read when its same-id observation moved after caller capture', async () => {
@@ -1274,91 +1241,68 @@ describe('workspace authority and lineage redaction', () => {
 })
 
 describe('search paging, prior-history bounds, titles, and cancellation', () => {
-  it('drains hidden internal pages to the authorized non-self cap and masks an unauthorized parent id', async () => {
+  it('bounds the request by the configured and provider limits, rechecks each hit, and masks an unauthorized parent id', async () => {
     const mounted = await mount({ maxSearchResults: 2 })
     const outside = await createSession(mounted.ctx, 'outside-parent-secret', '/outside')
     const a = await createSession(mounted.ctx, 'a', '/work')
     const b = await createSession(mounted.ctx, 'b', '/work')
-    FakeQuery.titles.set(a.id, 'Alpha')
-    FakeQuery.titles.set(b.id, 'Beta')
-    const c1 = brandString<SessionSearchCursor>('c1')
-    const c2 = brandString<SessionSearchCursor>('c2')
-    FakeQuery.sessionSearch = (request) => {
-      if (request.cursor === undefined) {
-        return Promise.resolve({
-          items: [
-            sessionHit('caller', '/work'),
-            sessionHit('unauthorized', '/outside'),
-          ],
-          nextCursor: c1,
-        })
-      }
-      if (request.cursor === c1) {
-        return Promise.resolve({
-          items: [sessionHit('a', '/work', 'first', outside.id)],
-          nextCursor: c2,
-        })
-      }
-      return Promise.resolve({
-        items: [
-          sessionHit('b', '/work', 'second'),
-          sessionHit('additional-authorized', '/work', 'third'),
-        ],
-      })
-    }
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    const output = text(result)
-    expect(FakeQuery.sessionRequests).toHaveLength(3)
-    // Still no model-controlled page size: every page asks for exactly the
-    // deployment's answer cap.
-    expect(FakeQuery.sessionRequests.map(request => request.limit)).toEqual([2, 2, 2])
-    expect(FakeQuery.sessionRequests.map(request => request.cursor)).toEqual([undefined, c1, c2])
+    FakeSearch.sessionSearch = () => Promise.resolve({
+      items: [
+        sessionHit('unauthorized', '/outside'),
+        { ...sessionHit(a.id, '/work', 'first', outside.id), title: 'Alpha' },
+        sessionHit(b.id, '/work', 'second'),
+      ],
+      hasMore: true,
+      complete: false,
+    })
+    const output = text(await mounted.call('session_search', { query: 'needle' }))
+    expect(FakeSearch.sessionRequests.map(request => request.limit)).toEqual([2])
     expect(output).toContain('Session a — Alpha')
-    expect(output).toContain('Session b — Beta')
+    expect(output).toContain('Session b — untitled')
+    expect(output).not.toContain('Session unauthorized')
     expect(output).toContain('Parent: [outside workspace]')
     expect(output).not.toContain('outside-parent-secret')
+    expect(output).toContain('Match: seq 4 | response |')
     expect(output).toContain('Result cap reached')
+    expect(output).toContain('The search index covers only part of the stored history. Some matches may be missing.')
+
+    FakeSearch.maxLimit = 1
+    FakeSearch.sessionSearch = () => Promise.resolve({ items: [sessionHit('a', '/work')] })
+    const narrow = text(await mounted.call('session_search', { query: 'needle' }))
+    expect(FakeSearch.sessionRequests.at(-1)?.limit).toBe(1)
+    expect(narrow).not.toContain('Result cap reached')
   })
 
-  it('re-asks without a page limit when the provider caps pages below the answer cap', async () => {
-    const mounted = await mount({ maxSearchResults: 50 })
-    FakeQuery.sessionSearch = (request) => {
-      if (request.cursor !== undefined) return Promise.resolve({ items: [] })
-      if (request.limit !== undefined) {
-        return Promise.reject(new SessionQueryError('limit too large', 'SESSION_QUERY_INVALID_LIMIT'))
-      }
-      return Promise.resolve({ items: [sessionHit('fallback', '/work')] })
-    }
+  it('reports search unavailable when the index is disabled', async () => {
+    const mounted = await mount()
+    FakeSearch.enabled = false
+    const sessions = await mounted.call('session_search', { query: 'needle' })
+    expect(errorCode(sessions)).toBe('SESSION_SEARCH_DISABLED')
+    expect(text(sessions)).toBe('Error: session search is unavailable in this deployment')
+    const events = await mounted.call('session_event_search', { query: 'needle' })
+    expect(errorCode(events)).toBe('SESSION_SEARCH_DISABLED')
+    expect(FakeSearch.sessionRequests).toEqual([])
+  })
 
+  it.each([
+    ['SESSION_SEARCH_ABORTED', 'SESSION_SEARCH_ABORTED', 'session search was cancelled'],
+    ['SESSION_SEARCH_CLOSED', 'SESSION_SEARCH_DISABLED', 'session search is unavailable in this deployment'],
+    ['SESSION_SEARCH_INDEX_FAILED', 'SESSION_SEARCH_INDEX_FAILED', 'session search index is unavailable'],
+    ['SESSION_SEARCH_INVALID_CONFIG', 'SESSION_QUERY_TOOL_FAILED', 'session query operation failed'],
+    ['SESSION_SEARCH_INVALID_FILTER', 'SESSION_SEARCH_INVALID_FILTER', 'session search filters were rejected'],
+    ['SESSION_SEARCH_INVALID_LIMIT', 'SESSION_SEARCH_INVALID_LIMIT', 'session search result limit was rejected'],
+    ['SESSION_SEARCH_INVALID_QUERY', 'SESSION_SEARCH_INVALID_QUERY', 'session search query was rejected'],
+    ['SESSION_SEARCH_SESSION_NOT_FOUND', 'SESSION_SEARCH_SESSION_NOT_FOUND', 'session was not found in the search index'],
+    ['SESSION_SEARCH_SOURCE_UNAVAILABLE', 'SESSION_SEARCH_DISABLED', 'session search is unavailable in this deployment'],
+    ['UNKNOWN_FUTURE_CODE', 'SESSION_QUERY_TOOL_FAILED', 'session query operation failed'],
+  ] as const)('translates search failure %s to a model-safe %s', async (code, expected, message) => {
+    const mounted = await mount()
+    vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
+    FakeSearch.sessionSearch = () => Promise.reject(new SessionSearchError(`secret detail for ${code}`, code as never))
     const result = await mounted.call('session_search', { query: 'needle' })
-    expect(result.isError).toBe(false)
-    expect(text(result)).toContain('Session fallback')
-    // The oversized request first, then the provider-default retry.
-    expect(FakeQuery.sessionRequests.map(request => request.limit)).toEqual([50, undefined])
+    expect(errorCode(result)).toBe(expected)
+    expect(text(result)).toBe(`Error: ${message}`)
   })
-
-  it('does not report a cap when only rejected hits remain after the authorized limit', async () => {
-    const mounted = await mount({ maxSearchResults: 1 })
-    const cursor = brandString<SessionSearchCursor>('rejected-tail')
-    FakeQuery.sessionSearch = request => request.cursor === undefined
-      ? Promise.resolve({
-        items: [sessionHit('authorized', '/work')],
-        nextCursor: cursor,
-      })
-      : Promise.resolve({
-        items: [
-          sessionHit(mounted.caller.id, '/work'),
-          sessionHit('outside', '/outside'),
-        ],
-      })
-
-    const output = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(FakeQuery.sessionRequests.map(request => request.cursor)).toEqual([undefined, cursor])
-    expect(output).toContain('Session authorized')
-    expect(output).not.toContain('Result cap reached')
-  })
-
   it.each([
     {
       toolName: 'session_search',
@@ -1388,9 +1332,9 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
   ] as const)('sanitizes $toolName provider diagnostics', async ({ toolName, args, secrets, failure }) => {
     const mounted = await mount()
     if (toolName === 'session_search') {
-      FakeQuery.sessionSearch = () => Promise.reject(failure())
+      FakeSearch.sessionSearch = () => Promise.reject(failure())
     } else {
-      FakeQuery.eventSearch = () => Promise.reject(failure())
+      FakeSearch.eventSearch = () => Promise.reject(failure())
     }
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
 
@@ -1509,7 +1453,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
   ])('fails generic when inspecting $name is unsafe', async ({ secrets, diagnostic, failure }) => {
     const mounted = await mount()
     // oxlint-disable-next-line typescript/prefer-promise-reject-errors -- hostile unknown rejection is the scenario
-    FakeQuery.sessionSearch = () => Promise.reject(failure())
+    FakeSearch.sessionSearch = () => Promise.reject(failure())
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
 
     const result = await mounted.call('session_search', { query: 'needle' })
@@ -1532,7 +1476,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
         },
       },
     )
-    FakeQuery.sessionSearch = () => Promise.reject(
+    FakeSearch.sessionSearch = () => Promise.reject(
       new SessionQueryError(
         primary,
         'SESSION_QUERY_PERSISTENCE_FAILED',
@@ -1556,7 +1500,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const inner = new Error('cyclic inner secret')
     Object.defineProperty(outer, 'cause', { value: inner })
     Object.defineProperty(inner, 'cause', { value: outer })
-    FakeQuery.sessionSearch = () => Promise.reject(outer)
+    FakeSearch.sessionSearch = () => Promise.reject(outer)
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
 
     const result = await mounted.call('session_search', { query: 'needle' })
@@ -1574,7 +1518,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const mounted = await mount()
     const primary = 'typed persistence primary secret'
     const secondary = 'logger warning secondary secret'
-    FakeQuery.sessionSearch = () => Promise.reject(
+    FakeSearch.sessionSearch = () => Promise.reject(
       new SessionQueryError(primary, 'SESSION_QUERY_PERSISTENCE_FAILED'),
     )
     const warn = vi.spyOn(mounted.ctx.logger, 'warn')
@@ -1592,62 +1536,39 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(warn).toHaveBeenCalledTimes(1)
   })
 
-  it('restarts a stale page boundary once, then surfaces the stale-cursor diagnostic', async () => {
-    const mounted = await mount({ maxSearchResults: 2 })
-    const cursor = brandString<SessionSearchCursor>('stale-next')
-    FakeQuery.sessionSearch = request => request.cursor === undefined
-      ? Promise.resolve({ items: [], nextCursor: cursor })
-      : Promise.reject(new SessionQueryError('stale provider generation', 'SESSION_QUERY_STALE_CURSOR'))
-    const result = await mounted.call('session_search', { query: 'needle' })
-    expect(errorCode(result)).toBe('SESSION_QUERY_STALE_CURSOR')
-    expect(text(result)).toContain('retry the complete search call')
-    // One full restart (page one plus its stale boundary), then the diagnostic:
-    // a permanently churning corpus must not loop.
-    expect(FakeQuery.sessionRequests).toHaveLength(4)
-  })
-
-  it('rejects a repeated internal cursor instead of looping', async () => {
-    const mounted = await mount()
-    const cursor = brandString<SessionSearchCursor>('repeat')
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [], nextCursor: cursor })
-    const result = await mounted.call('session_search', { query: 'needle' })
-    expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_CURSOR')
-    expect(text(result)).toBe('Error: session-search provider repeated a continuation cursor')
-    expect(FakeQuery.sessionRequests).toHaveLength(2)
-  })
-
-  it('renders authorized parent ids and all availability states', async () => {
+  it('renders authorized parent ids, title matches, and root sessions', async () => {
     const mounted = await mount({ maxSearchResults: 3 })
     const parent = await createSession(mounted.ctx, 'parent', '/work')
+    await createSession(mounted.ctx, 'root', '/work')
     const child = await createSession(mounted.ctx, 'child', '/work', 2, parent.id)
     const callerChild = await createSession(mounted.ctx, 'caller-child', '/work', 3, mounted.caller.id)
-    FakeQuery.sessionSearch = () => Promise.resolve({
+    FakeSearch.sessionSearch = () => Promise.resolve({
       items: [
-        { ...sessionHit(child.id, '/work', 'both', parent.id), live: true, persisted: true },
-        { ...sessionHit(callerChild.id, '/work', 'persisted', mounted.caller.id), live: false, persisted: true },
-        { ...sessionHit('unavailable', '/work', 'neither'), live: false, persisted: false },
+        sessionHit(child.id, '/work', 'both', parent.id),
+        sessionHit(callerChild.id, '/work', 'persisted', mounted.caller.id),
+        { ...sessionHit('root', '/work', 'title text'), match: { field: 'title', seq: null, time: 5, snippet: 'title text', highlights: [] } },
       ],
     })
     const output = text(await mounted.call('session_search', { query: 'needle' }))
     expect(output).toContain('Parent: parent')
     expect(output).toContain(`Parent: ${mounted.caller.id}`)
-    expect(output).toContain('Availability: live, persisted')
-    expect(output).toContain('Availability: persisted')
-    expect(output).toContain('Availability: unavailable')
+    expect(output).toContain('Parent: root')
+    expect(output).toContain('Match: title | title |')
   })
-
   it('intersects current-session search with the event before the latest step and leaves other targets unchanged', async () => {
     const mounted = await mount()
-    FakeQuery.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [eventHit(request.sessionId, SessionSeq(1))],
+    FakeSearch.eventSearch = request => Promise.resolve({
+      sessionId: request.sessionId,
+      cwd: '/work',
+      items: [eventHit(SessionSeq(1))],
     })
-    await mounted.call('session_event_search', {
+    const own = await mounted.call('session_event_search', {
       query: 'prior',
       seq_from: 0,
       seq_to: 99,
     })
-    expect(FakeQuery.eventRequests[0]?.filters).toContainEqual({ kind: 'seq', from: 0, to: 1 })
+    expect(FakeSearch.eventRequests[0]?.seq).toEqual({ from: 0, to: 1 })
+    expect(text(own)).toContain('1. seq 1 | response |')
 
     const other = await createSession(mounted.ctx, 'other', '/work')
     await mounted.call('session_event_search', {
@@ -1656,7 +1577,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
       seq_from: 0,
       seq_to: 99,
     })
-    expect(FakeQuery.eventRequests[1]?.filters).toContainEqual({ kind: 'seq', from: 0, to: 99 })
+    expect(FakeSearch.eventRequests[1]?.seq).toEqual({ from: 0, to: 99 })
   })
 
   it('returns no current-session hits without calling FTS when the user range starts in the active step', async () => {
@@ -1667,7 +1588,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     })
     expect(result.isError).toBe(false)
     expect(text(result)).toContain('No prior event matches found.')
-    expect(FakeQuery.eventRequests).toEqual([])
+    expect(FakeSearch.eventRequests).toEqual([])
   })
 
   it('requires a current step boundary and drains event pages to a capped result', async () => {
@@ -1680,24 +1601,25 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     )
     expect(errorCode(missing)).toBe('SESSION_QUERY_INVALID_FILTER')
 
-    const other = await createSession(mounted.ctx, 'paged-events', '/work')
-    const cursor = brandString<SessionSearchCursor>('events-next')
-    FakeQuery.eventSearch = request => request.cursor === undefined
-      ? Promise.resolve({
-        session: header(other.id, '/work'),
-        items: [eventHit(other.id, SessionSeq(1))],
-        nextCursor: cursor,
-      })
-      : Promise.resolve({
-        session: header(other.id, '/work'),
-        items: [eventHit(other.id, SessionSeq(2)), eventHit(other.id, SessionSeq(3))],
-      })
-    const result = await mounted.call('session_event_search', {
-      session_id: other.id,
-      query: 'q',
+    const other = await createSession(mounted.ctx, 'capped-events', '/work')
+    FakeSearch.eventSearch = () => Promise.resolve({
+      sessionId: other.id,
+      cwd: '/work',
+      items: [eventHit(SessionSeq(1)), eventHit(SessionSeq(2))],
+      hasMore: true,
     })
-    expect(FakeQuery.eventRequests.map(request => request.cursor)).toEqual([undefined, cursor])
+    const result = await mounted.call('session_event_search', { session_id: other.id, query: 'q' })
+    expect(FakeSearch.eventRequests.map(request => request.limit)).toEqual([2])
     expect(text(result)).toContain('Result cap reached')
+
+    FakeSearch.eventSearch = () => Promise.resolve({ sessionId: other.id, cwd: '/outside', items: [] })
+    expect(errorCode(await mounted.call('session_event_search', { session_id: other.id, query: 'q' })))
+      .toBe('SESSION_QUERY_TOOL_UNAUTHORIZED')
+    FakeSearch.eventSearch = () => Promise.resolve({ sessionId: brandString<SessionId>('moved'), cwd: '/work', items: [] })
+    expect(errorCode(await mounted.call('session_event_search', { session_id: other.id, query: 'q' })))
+      .toBe('SESSION_QUERY_TOOL_UNAUTHORIZED')
+    FakeSearch.eventSearch = query => Promise.resolve({ sessionId: query.sessionId, items: [eventHit(SessionSeq(0))] })
+    expect((await mounted.call('session_event_search', { query: 'q' })).isError).toBe(false)
   })
 
   it('rejects current-session search before any step has started', async () => {
@@ -1710,6 +1632,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     await ctx.plugin(ToolRuntime)
     await ctx.plugin(NativeToolRegistry)
     await ctx.plugin(FakeQuery)
+    await ctx.plugin(FakeSearch)
     await ctx.plugin(AgentRegistry)
     await ctx.plugin(ToolSessionQuery)
     const session = await createSession(ctx, 'no-boundary-caller', '/work')
@@ -1729,9 +1652,8 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const hit = await createSession(mounted.ctx, 'hit', '/work')
     const failure = new HarnessError('title backend failed', 'TITLE_BACKEND')
     FakeQuery.titles.set(hit.id, failure)
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit(hit.id, '/work')] })
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
-    const result = await mounted.call('session_search', { query: 'needle' })
+    const result = await mounted.call('session_trace', { session_id: hit.id })
     expect(result.isError).toBe(false)
     expect(text(result)).toContain('untitled (title unavailable: SESSION_QUERY_TOOL_FAILED)')
     expect(JSON.stringify(result)).not.toContain('title backend failed')
@@ -1742,7 +1664,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
   it('reports unknown title failures and preserves an Error without a stack', async () => {
     const mounted = await mount()
     const first = await createSession(mounted.ctx, 'unknown-title', '/work')
-    const second = await createSession(mounted.ctx, 'second-title-failure', '/work')
+    const second = await createSession(mounted.ctx, 'second-title-failure', '/work', 2, first.id)
     const stackless = new Error('stackless')
     Object.defineProperty(stackless, 'stack', { value: undefined })
     const readTitles = vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots')
@@ -1750,14 +1672,8 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
         { sessionId: first.id, status: 'rejected', reason: 'string failure' },
         { sessionId: second.id, status: 'rejected', reason: stackless },
       ])
-    FakeQuery.sessionSearch = () => Promise.resolve({
-      items: [
-        sessionHit(first.id, '/work'),
-        sessionHit(second.id, '/work'),
-      ],
-    })
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
-    const result = await mounted.call('session_search', { query: 'needle' })
+    const result = await mounted.call('session_trace', { session_id: first.id })
     expect(text(result)).toContain('title unavailable: SESSION_QUERY_TOOL_FAILED')
     expect(JSON.stringify(result)).not.toContain('string failure')
     expect(JSON.stringify(result)).not.toContain('stackless')
@@ -1780,7 +1696,6 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
         },
       },
     )
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit(hit.id, '/work')] })
     vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots').mockResolvedValueOnce([{
       sessionId: hit.id,
       status: 'rejected',
@@ -1788,7 +1703,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     }])
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
 
-    const result = await mounted.call('session_search', { query: 'needle' })
+    const result = await mounted.call('session_trace', { session_id: hit.id })
 
     expect(result.isError).toBe(false)
     expect(text(result)).toContain('untitled (title unavailable: SESSION_QUERY_TOOL_FAILED)')
@@ -1801,12 +1716,11 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const mounted = await mount()
     const hit = await createSession(mounted.ctx, 'thrown-title-failure', '/work')
     const secret = 'title batch failed beside hidden-title-session-secret'
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit(hit.id, '/work')] })
     vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots')
       .mockRejectedValueOnce(new Error(secret))
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
 
-    const result = await mounted.call('session_search', { query: 'needle' })
+    const result = await mounted.call('session_trace', { session_id: hit.id })
 
     expect(errorCode(result)).toBe('SESSION_QUERY_TOOL_FAILED')
     expect(text(result)).toBe('Error: session query operation failed')
@@ -1819,7 +1733,6 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const hit = await createSession(mounted.ctx, 'abort-title', '/work')
     const controller = new AbortController()
     const cancellation = new Error('cancelled title batch')
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit(hit.id, '/work')] })
     let started!: () => void
     const batchStarted = new Promise<void>((resolve) => { started = resolve })
     const readTitles = vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots').mockImplementation((_ids, signal) => {
@@ -1828,7 +1741,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
         signal?.addEventListener('abort', () => { reject(cancellation) }, { once: true })
       })
     })
-    const pending = mounted.call('session_search', { query: 'needle' }, { signal: controller.signal })
+    const pending = mounted.call('session_trace', { session_id: hit.id }, { signal: controller.signal })
     await batchStarted
     controller.abort(cancellation)
     const result = await pending
@@ -1844,14 +1757,13 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
       'title observation became unauthorized',
       'SESSION_QUERY_TOOL_UNAUTHORIZED',
     )
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit(hit.id, '/work')] })
     vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots').mockResolvedValueOnce([{
       sessionId: hit.id,
       status: 'rejected',
       reason: failure,
     }])
 
-    const result = await mounted.call('session_search', { query: 'needle' })
+    const result = await mounted.call('session_trace', { session_id: hit.id })
 
     expect(errorCode(result)).toBe('SESSION_QUERY_TOOL_UNAUTHORIZED')
     expect(text(result)).toBe('Error: session target is outside the caller workspace')
@@ -1905,14 +1817,14 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(active).toBe(true)
     expect(filterSessions.mock.calls[0]?.[1]).toBe(controller.signal)
     expect(controller.signal.reason).toBe(cancellation)
-    expect(FakeQuery.eventRequests).toEqual([])
+    expect(FakeSearch.eventRequests).toEqual([])
 
     cleanup.resolve(undefined)
     const result = await pending
     expect(active).toBe(false)
     expect(errorCode(result)).toBe('SESSION_QUERY_ABORTED')
     expect(text(result)).toBe('Error: direct-target authorization cancelled')
-    expect(FakeQuery.eventRequests).toEqual([])
+    expect(FakeSearch.eventRequests).toEqual([])
   })
 
   it('forwards the search deadline into parent authorization and times out only after cleanup', async () => {
@@ -1920,7 +1832,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     const timeoutMs = 1_234
     const mounted = await mount({ searchTimeoutMs: timeoutMs }, '/work', true)
     const parent = await createSession(mounted.ctx, 'stalled-parent-authorization', '/work')
-    FakeQuery.sessionSearch = () => Promise.resolve({
+    FakeSearch.sessionSearch = () => Promise.resolve({
       items: [sessionHit('authorized-child', '/work', 'needle', parent.id)],
     })
     const upstream = new AbortController()
@@ -1965,7 +1877,7 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(deadlineSignal).toBeDefined()
     expect(deadlineSignal).not.toBe(upstream.signal)
     expect(filterSessions.mock.calls[0]?.[1]).toBe(deadlineSignal)
-    expect(FakeQuery.searchSignals).toEqual([deadlineSignal])
+    expect(FakeSearch.searchSignals).toEqual([deadlineSignal])
     expect(deadlineSignal?.reason).toBeInstanceOf(TimeoutReason)
     expect(deadlineSignal?.reason).toMatchObject({ code: 'TOOL_TIMEOUT', timeoutMs })
 
@@ -1976,363 +1888,27 @@ describe('search paging, prior-history bounds, titles, and cancellation', () => 
     expect(text(result)).toBe(`Error: tool call timed out after ${timeoutMs}ms`)
   })
 
-  it('passes the exact execution signal to every FTS page and stops on cancellation', async () => {
+  it('passes the exact execution signal to the search request and stops on cancellation', async () => {
     const mounted = await mount()
     const controller = new AbortController()
     const warn = vi.spyOn(mounted.ctx.logger, 'warn').mockImplementation(() => undefined)
     let started!: () => void
     const bodyStarted = new Promise<void>((resolve) => { started = resolve })
-    FakeQuery.sessionSearch = (_request, exec) => new Promise((_resolve, reject) => {
+    FakeSearch.sessionSearch = (_request, exec) => new Promise((_resolve, reject) => {
       started()
       exec?.signal?.addEventListener('abort', () => {
-        reject(new SessionQueryError('aborted', 'SESSION_QUERY_ABORTED'))
+        reject(new SessionSearchError('aborted', 'SESSION_SEARCH_ABORTED'))
       }, { once: true })
     })
-    const cancellation = new SessionQueryError('aborted', 'SESSION_QUERY_ABORTED')
+    const cancellation = new SessionSearchError('aborted', 'SESSION_SEARCH_ABORTED')
     const pending = mounted.call('session_search', { query: 'needle' }, { signal: controller.signal })
     await bodyStarted
     controller.abort(cancellation)
     const result = await pending
     expect(result.isError).toBe(true)
-    expect(errorCode(result)).toBe('SESSION_QUERY_ABORTED')
-    expect(FakeQuery.searchSignals).toEqual([controller.signal])
+    expect(errorCode(result)).toBe('SESSION_SEARCH_ABORTED')
+    expect(FakeSearch.searchSignals).toEqual([controller.signal])
     expect(warn).not.toHaveBeenCalled()
-  })
-})
-
-describe('bounded title reads', () => {
-  const hits = (count: number): SessionSearchHit[] =>
-    Array.from({ length: count }, (_value, index) => sessionHit(`hit-${index + 1}`, '/work'))
-
-  it('reads only the first hits in render order and marks the truncated titles', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: hits(35) })
-    // A title only folds from a session the corpus can read, so both sides of
-    // the boundary need one; the second proves a leak would be visible.
-    const inside = await createSession(mounted.ctx, 'hit-1', '/work')
-    const outside = await createSession(mounted.ctx, 'hit-31', '/work')
-    FakeQuery.titles = new Map([
-      [inside.id, 'strongest hit title'],
-      [outside.id, 'must never be rendered'],
-    ])
-    const snapshots = vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots')
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    const body = text(result)
-
-    // Exactly the first thirty ids, in the order the answer renders them.
-    expect(snapshots.mock.calls[0]?.[0]).toEqual(
-      hits(30).map(hit => hit.header.id),
-    )
-    expect(body).toContain('1. Session hit-1 — strongest hit title')
-    expect(body).toContain('31. Session hit-31 — （未取标题，见 hit-31）')
-    expect(body).toContain('35. Session hit-35 — （未取标题，见 hit-35）')
-    expect(body).not.toContain('must never be rendered')
-    expect(body).not.toContain('（未取标题，见 hit-30）')
-    expect(body).toContain('partial: false | titles_read: 30 (truncated: true)')
-    snapshots.mockRestore()
-  })
-
-  it('never claims truncation when the answer read every hit title', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: hits(3) })
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    const body = text(result)
-    expect(body).toContain('partial: false | titles_read: 3 (truncated: false)')
-    expect(body).not.toContain('（未取标题')
-  })
-
-  it('leaves the single-title tools outside the bound', async () => {
-    const mounted = await mount()
-    const target = await createSession(mounted.ctx, 'beyond-window', '/work')
-    FakeQuery.titles = new Map([[target.id, 'the only title']])
-
-    const trace = await mounted.call('session_trace', { session_id: target.id })
-    expect(text(trace)).toContain('the only title')
-    expect(text(trace)).not.toContain('（未取标题')
-  })
-})
-
-describe('unreadable sources and bounded lineage titles', () => {
-  it('reports how many sources were skipped, never as part of the trailer line', async () => {
-    const mounted = await mount()
-    const hit = sessionHit('kept', '/work')
-
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [hit], skippedUnreadable: 1 })
-    const one = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(one).toContain('1 source could not be read and was skipped; results are otherwise complete.')
-    expect(one).toContain('partial: false | titles_read: 1 (truncated: false)')
-
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [hit], skippedUnreadable: 2, partial: true })
-    const two = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(two).toContain('2 sources could not be read and were skipped.')
-    // A partial answer already has a second reason to be short, so it must not
-    // also claim to be otherwise complete.
-    expect(two).not.toContain('results are otherwise complete')
-
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [hit] })
-    const none = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(none).not.toContain('could not be read')
-  })
-
-  it('bounds lineage titles at thirty visible nodes and marks the truncation', async () => {
-    const mounted = await mount()
-    const target = await createSession(mounted.ctx, 'trace-root', '/work')
-    const children = await Promise.all(Array.from({ length: 40 }, (_value, index) =>
-      createSession(mounted.ctx, `trace-child-${index + 1}`, '/work')))
-    const [targetRecord] = await mounted.ctx.sessionQuery.filterSessions([{ kind: 'id', values: [target.id] }])
-    if (targetRecord === undefined) throw new Error('expected the target record')
-    vi.spyOn(mounted.ctx.sessionQuery, 'traceSession').mockResolvedValue({
-      target: targetRecord,
-      ancestors: [],
-      descendants: children.map(child => ({
-        session: { ...targetRecord, header: child.header },
-        descendants: [],
-      })),
-      complete: true,
-      root: targetRecord,
-    })
-    const snapshots = vi.spyOn(mounted.ctx.sessionQuery, 'readTitleSnapshots')
-
-    const body = text(await mounted.call('session_trace', { session_id: target.id }))
-    // Forty-one visible nodes, so exactly the first thirty ids are read.
-    expect(snapshots.mock.calls[0]?.[0]).toHaveLength(SEARCH_TITLE_READ_LIMIT)
-    expect(snapshots.mock.calls[0]?.[0]?.[0]).toBe(target.id)
-    expect(body).toContain('- trace-child-29 — untitled')
-    expect(body).toContain('- trace-child-30 — （未取标题，见 trace-child-30）')
-    expect(body).toContain('titlesTruncated: true | titles_read: 30')
-    snapshots.mockRestore()
-  })
-
-  it('renders a repeated visible node once and keeps its first rank', async () => {
-    const mounted = await mount()
-    const root = await createSession(mounted.ctx, 'dedupe-root', '/work')
-    const child = await createSession(mounted.ctx, 'dedupe-child', '/work')
-    const [targetRecord] = await mounted.ctx.sessionQuery.filterSessions([{ kind: 'id', values: [root.id] }])
-    if (targetRecord === undefined) throw new Error('expected the target record')
-    // The same session appears as a descendant twice (a diamond), so the rank
-    // map must keep its first position rather than shifting the later ones.
-    vi.spyOn(mounted.ctx.sessionQuery, 'traceSession').mockResolvedValue({
-      target: targetRecord,
-      ancestors: [],
-      descendants: [
-        { session: targetRecord, descendants: [] },
-        { session: { ...targetRecord, header: child.header }, descendants: [] },
-      ] as never,
-      complete: true,
-      root: targetRecord,
-    })
-
-    const body = text(await mounted.call('session_trace', { session_id: root.id }))
-    expect(body).toContain('titlesTruncated: false | titles_read: 2')
-  })
-
-  it('does not mark a lineage whose visible nodes fit the bound', async () => {
-    const mounted = await mount()
-    const root = await createSession(mounted.ctx, 'small-root', '/work')
-    const child = await createSession(mounted.ctx, 'small-child', '/work')
-
-    const body = text(await mounted.call('session_trace', { session_id: root.id }))
-    expect(body).toContain('titlesTruncated: false | titles_read: 1')
-    expect(body).not.toContain('（未取标题')
-    expect(child.id).toBeDefined()
-  })
-})
-
-describe('answer deadline and limit recovery', () => {
-  it('re-throws a limit rejection that survives the no-limit fallback', async () => {
-    const mounted = await mount({ maxSearchResults: 50 })
-    FakeQuery.sessionSearch = () => Promise.reject(
-      new SessionQueryError('limit rejected', 'SESSION_QUERY_INVALID_LIMIT'),
-    )
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    expect(errorCode(result)).toBe('SESSION_QUERY_INVALID_LIMIT')
-    // The oversized request and the provider-default retry, then no more.
-    expect(FakeQuery.sessionRequests.map(request => request.limit)).toEqual([50, undefined])
-  })
-
-  it('does not retry a stale first page', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.reject(
-      new SessionQueryError('stale provider generation', 'SESSION_QUERY_STALE_CURSOR'),
-    )
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    expect(errorCode(result)).toBe('SESSION_QUERY_STALE_CURSOR')
-    // Nothing was restarted: a first page has no stale cursor to blame.
-    expect(FakeQuery.sessionRequests).toHaveLength(1)
-  })
-
-  it('stops paging at the answer deadline and reports partial', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = (request) => {
-      if (request.cursor !== undefined) {
-        throw new Error('paging continued past the answer deadline')
-      }
-      // Jump the clock past the call's soft deadline while page one is in
-      // flight, so the next page must not be requested.
-      vi.setSystemTime(Date.now() + SEARCH_ANSWER_DEADLINE_MS + 1_000)
-      return Promise.resolve({
-        items: [sessionHit('deadline-hit', '/work')],
-        nextCursor: brandString<SessionSearchCursor>('deadline-next'),
-      })
-    }
-
-    vi.useFakeTimers()
-    try {
-      const result = await mounted.call('session_search', { query: 'needle' })
-      const body = text(result)
-      expect(result.isError).toBe(false)
-      expect(body).toContain('Session search results (1):')
-      expect(body).toContain('partial: true | titles_read: 1 (truncated: false)')
-      expect(FakeQuery.sessionRequests).toHaveLength(1)
-    } finally {
-      vi.useRealTimers()
-    }
-  })
-})
-
-describe('stale page boundaries', () => {
-  it('restarts once from the first page when a boundary goes stale', async () => {
-    const mounted = await mount()
-    const first = sessionHit('page-a', '/work')
-    const second = sessionHit('page-b', '/work')
-    const cursor = brandSessionSearchCursor('cursor-1')
-    let cursorCalls = 0
-    FakeQuery.sessionSearch = (request) => {
-      if (request.cursor === undefined) {
-        return Promise.resolve({ items: [first], nextCursor: cursor })
-      }
-      cursorCalls += 1
-      if (cursorCalls === 1) {
-        return Promise.reject(new SessionQueryError('stale', 'SESSION_QUERY_STALE_CURSOR'))
-      }
-      return Promise.resolve({ items: [second] })
-    }
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    expect(result.isError).toBe(false)
-    const body = text(result)
-    // The restarted pass collects both hits, not a duplicated prefix.
-    expect(body).toContain('Session search results (2):')
-    expect(body).toContain('Session page-a')
-    expect(body).toContain('Session page-b')
-    expect(cursorCalls).toBe(2)
-  })
-})
-
-describe('partial index warm-up rendering', () => {
-  /**
-   * How far below the nominal warm-up budget an observed budget may sit.
-   *
-   * The tool records the budget as an absolute deadline
-   * (`indexDeadline = Date.now() + indexBudgetMs`) and hands the provider what
-   * is left of that deadline, so that the budget is shared across pages instead
-   * of restarting per page. The first page therefore sees the nominal budget
-   * minus this call's own assembly between recording the deadline and issuing
-   * the request, which is microseconds in practice; the tolerance is set two
-   * orders of magnitude above that and far below any regression a nominal
-   * assertion is meant to catch.
-   */
-  const SETUP_TOLERANCE_MS = 100
-
-  it('labels a budgeted session-search answer as partial instead of complete', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.resolve({
-      items: [sessionHit('partial-hit', '/work')],
-      partial: true,
-    })
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    const body = text(result)
-    expect(body).toContain('Session search results (1):')
-    expect(body).toContain('Index warm-up is still in progress (partial)')
-  })
-
-  it('qualifies a budgeted empty session-search page as covering only the indexed part', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [], partial: true })
-
-    const result = await mounted.call('session_search', { query: 'needle' })
-    const body = text(result)
-    expect(body).toBe(
-      'No prior session matches found in the already-indexed part of the workspace history (partial). '
-      + 'Run the same search again to continue indexing.'
-      + '\n\npartial: true | titles_read: 0 (truncated: false)',
-    )
-    // The unqualified claim would contradict the warning; it must not appear.
-    expect(body).not.toContain('No prior session matches found.')
-  })
-
-  it('states the warm-up status in the trailer of every session-search answer', async () => {
-    const mounted = await mount()
-    FakeQuery.sessionSearch = () => Promise.resolve({
-      items: [sessionHit('trailer-partial', '/work')],
-      partial: true,
-    })
-    const partial = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(partial).toContain('partial: true | titles_read: 1 (truncated: false)')
-
-    FakeQuery.sessionSearch = () => Promise.resolve({ items: [sessionHit('trailer-complete', '/work')] })
-    const complete = text(await mounted.call('session_search', { query: 'needle' }))
-    expect(complete).toContain('partial: false | titles_read: 1 (truncated: false)')
-  })
-
-  it('labels a budgeted event-search answer as partial in both shapes', async () => {
-    const mounted = await mount()
-    const target = await createSession(mounted.ctx, 'partial-events', '/work')
-    FakeQuery.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [eventHit(request.sessionId, SessionSeq(4))],
-      partial: true,
-    })
-    const hit = await mounted.call('session_event_search', { session_id: target.id, query: 'needle' })
-    expect(text(hit)).toContain('Event search results (1):')
-    expect(text(hit)).toContain('Index warm-up is still in progress (partial)')
-
-    FakeQuery.eventSearch = request => Promise.resolve({
-      session: header(request.sessionId, '/work'),
-      items: [],
-      partial: true,
-    })
-    const empty = await mounted.call('session_event_search', { session_id: target.id, query: 'needle' })
-    expect(text(empty)).toContain('No prior event matches found in the already-indexed part of this session history')
-    expect(text(empty)).toContain('(partial)')
-    expect(text(empty)).not.toBe(`Session ${target.id} — untitled\n\nNo prior event matches found.`)
-  })
-
-  it('passes the resolved index budget only to cross-session search', async () => {
-    const mounted = await mount()
-    const target = await createSession(mounted.ctx, 'budget-target', '/work')
-
-    await mounted.call('session_search', { query: 'needle' })
-    // The budget arrives as the time left in an absolute deadline, so assert the
-    // band the contract implies: never above the nominal budget, and close
-    // enough to it that a budget collapsed to a token value still fails.
-    const crossSessionBudget = FakeQuery.searchBudgets[0]
-    expect(crossSessionBudget).toBeGreaterThanOrEqual(DEFAULT_SEARCH_INDEX_BUDGET_MS - SETUP_TOLERANCE_MS)
-    expect(crossSessionBudget).toBeLessThanOrEqual(DEFAULT_SEARCH_INDEX_BUDGET_MS)
-
-    // A within-session search budgets nothing: its single target is the whole
-    // warm-up, so a spent budget would leave nothing to answer from.
-    await mounted.call('session_event_search', { session_id: target.id, query: 'needle' })
-    expect(FakeQuery.searchBudgets).toHaveLength(2)
-    expect(FakeQuery.searchBudgets[1]).toBeUndefined()
-  })
-
-  it('keeps the index budget strictly below a shortened declared timeout', async () => {
-    const timeoutMs = 1_000
-    const mounted = await mount({ searchTimeoutMs: timeoutMs })
-
-    await mounted.call('session_search', { query: 'needle' })
-    const budget = FakeQuery.searchBudgets[0]
-    // Same band as above, against the halved declared timeout the deployment
-    // asks for: never above the nominal half, never far below it.
-    expect(budget).toBeGreaterThanOrEqual(Math.floor(timeoutMs / 2) - SETUP_TOLERANCE_MS)
-    expect(budget).toBeLessThanOrEqual(Math.floor(timeoutMs / 2))
-    expect(budget).toBeLessThan(timeoutMs)
   })
 })
 

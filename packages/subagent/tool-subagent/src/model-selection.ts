@@ -164,7 +164,7 @@ export function assertAllowedModelSelection(
 ): void {
   const { provider, model } = route
   const allowed = policy === undefined
-    ? provider === parentSelection?.provider && model === parentSelection?.model
+    ? provider === parentSelection?.provider && model === parentSelection.model
     : policy.routes.some(route => route.provider === provider && route.model === model)
   if (allowed) return
   throw new SubagentError(`child LLM route "${provider}/${model}" is not allowed by the current subagent model selection setting`
@@ -207,9 +207,9 @@ export async function preflightChildLlmRoute(
   if (provider === undefined || model === undefined) {
     throw new ToolContextUnavailableError('cannot select child LLM values without an effective provider and model')
   }
-  const routeChanged = provider !== parentSelection?.provider || model !== parentSelection?.model
+  const routeChanged = provider !== parentSelection?.provider || model !== parentSelection.model
   const reasoningEffort = requested?.reasoningEffort
-    ?? (inheritParentReasoningEffort && !routeChanged ? parentSelection?.reasoningEffort : undefined)
+    ?? (inheritParentReasoningEffort && !routeChanged ? parentSelection.reasoningEffort : undefined)
   await llm.resolveCallConfig({
     provider,
     model,

@@ -7,7 +7,7 @@ import { Context } from '@deepseek-ai/cordis'
 import { liveConfig } from '../../../settings/settings/tests/live-config.ts'
 import type { Agent } from '@deepseek-ai/dsh-agent'
 import AgentLoop from '@deepseek-ai/dsh-agent-loop'
-import { mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
+import { createTestAgent, mountAgentLoopTestDependencies } from '@deepseek-ai/dsh-agent-loop-testkit'
 import type { SessionId } from '@deepseek-ai/dsh-session'
 import * as JsonlSessionPersistence from '@deepseek-ai/dsh-session-persistence-jsonl'
 import * as SubagentSpawn from '@deepseek-ai/dsh-subagent-spawn-in-process'
@@ -91,7 +91,7 @@ async function setup(adapter: LlmAdapter) {
   await liveConfig(ctx, SubagentRuntime, {})
   await ctx.plugin(SubagentSpawn, { providerName: 'spawn' })
   ctx.llm.registerAdapter(['mock'], adapter)
-  const l1 = await ctx.agentLoop.create(brandString<SessionId>('l1'), { provider: 'mock', model: 'mock' })
+  const l1 = await createTestAgent(ctx, brandString<SessionId>('l1'), { provider: 'mock', model: 'mock' })
   park(ctx, l1)
   return { ctx, l1 }
 }

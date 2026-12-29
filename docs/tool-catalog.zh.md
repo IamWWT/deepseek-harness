@@ -46,7 +46,7 @@
 | `@deepseek-ai/dsh-tool-lsp` | `lsp` | `ctx.workingDirectory`、`ctx.tools`、`ctx.lsp`、`ctx.systemPrompt` | `tool/call`、`tool/result` | - | lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，因此其模型可见 schema 在更换提供方时保持稳定。运行时要求已注册提供方，例如 `@deepseek-ai/dsh-lsp-stdio`；如果没有提供方，查询会返回结构化 `LSP_UNAVAILABLE` 错误，而不会改变 schema。 |
 | `@deepseek-ai/dsh-tool-skill` | `skill` | `ctx.workingDirectory`、`ctx.tools`、`ctx.agents`、`ctx.skills` | `tool/call`、`tool/result`、`user/message replacement catalogs via agent.inject()` | - | - |
 | `@deepseek-ai/dsh-tool-session-list` | `list_session`、`list_workspace` | `ctx.tools`、`ctx.sessions`、`ctx.sessionQuery`、`ctx.workspaceRegistry`、`ctx.sessionProjections` | `tool/call`、`tool/result` | - | 选择启用后，可读取已挂载运行时中全部 Workspace 和 Session 的列表元数据。冷会话的标题和活动时间使用可选的投影缓存；值缺失时，标题为 null，最近活动时间取创建时间。不会激活 Agent。 |
-| `@deepseek-ai/dsh-tool-session-query` | `session_event_read`、`session_event_search`、`session_event_trace`、`session_search`、`session_trace` | `ctx.tools`、`ctx.systemPrompt`、`ctx.sessionQuery`、`ctx.agents`、`a calling Agent for workspace authority` | `tool/call`、`tool/result` | - | 这 5 个只读工具会隐藏提供方游标，并根据不可变的调用 agent 会话为每个结果授权。该包需要选择启用；需要强制截止时间或限制行内输出的组合还会挂载通用超时或 spill 策略。 |
+| `@deepseek-ai/dsh-tool-session-query` | `session_event_read`、`session_event_search`、`session_event_trace`、`session_search`、`session_trace` | `ctx.tools`、`ctx.systemPrompt`、`ctx.sessionQuery`、`ctx.sessionSearch`、`ctx.agents`、`a calling Agent for workspace authority` | `tool/call`、`tool/result` | - | 两个搜索工具调用 ctx.sessionSearch，三个追踪与读取工具调用 ctx.sessionQuery；这 5 个工具都根据不可变的调用 agent 会话为每个结果授权。该包需要选择启用；需要强制截止时间或限制行内输出的组合还会挂载通用超时或 spill 策略。 |
 | `@deepseek-ai/dsh-experimental-tool-subagent-oar` | `subagent_oar` | `ctx.tools`, `ctx.subagents` | `tool/call`, `tool/result`, `parent subagent catalog and completion notices` | - | subagent_oar 工具在为外部提供方配置的别名之间选择。本目录展示 Codex 和 Claude Code 别名；每个部署自行选择提供方。原生模型和权限设置由所选提供方的配置决定。 |
 | `@deepseek-ai/dsh-tool-subagent` | `list_subagent_models`、`subagent` | `ctx.tools`、`ctx.subagents`、`ctx.systemPrompt`、`ctx.sessionProjections`、`用于模型发现和所选路由校验的 ctx.llm` | `tool/call`、`tool/result`、`child session events through the chosen provider` | `subagent`、`subagent_fork` | 加载时的 `toolName` 选择委派名称（默认为 `subagent`）；`modelSelection` 增加可选路由字段。`modelDiscovery` 默认关闭，每个作用域由一个实例注册共享发现工具。Web 与 Desktop preset 启用 spawn 发现和路由字段，并为 `subagent_fork` 保持路由字段关闭。Host 设置服务为每个新顶层 Session 记录授权；子 Session 继承该授权。没有已记录策略时，发现和显式选择只允许当前父级路由。每次委派都会立即返回子代理的名称；本地子代理接受后续消息，外部后端自动汇报单次执行结果。 |
 | `@deepseek-ai/dsh-tool-subagent-control` | `interrupt_agent`、`list_agents`、`send_message`、`wait_agent` | `ctx.tools`、`ctx.subagents`、`ctx.agents` | `tool/call`、`tool/result`、`child session events through ctx.subagents` | - | 共享控制工具发现并联系 subagent 树中的 Agent，中断有权控制的后代，并等待调用者收件箱中的输入。绑定提供方的 `tool-subagent` 实例提供委派工具。 |
@@ -2239,7 +2239,7 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
 
 ### `session_event_search`
 
-在一个已获授权的会话中搜索先前事件；如果搜索当前会话，则排除执行此次调用的步骤。
+在一个已获授权的会话中搜索标题、提示、回复、思考内容与工具活动；如果搜索当前会话，则排除执行此次调用的步骤。
 
 ```json
 {
@@ -2251,7 +2251,22 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
     },
     "query": {
       "type": "string",
-      "description": "Literal full-text query over the target session."
+      "description": "Full-text query over the target session. Every word must appear in the text, ignoring case; quote words to match them as one phrase."
+    },
+    "fields": {
+      "type": "array",
+      "description": "Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.",
+      "items": {
+        "type": "string",
+        "enum": [
+          "title",
+          "prompt",
+          "response",
+          "thinking",
+          "tool-call",
+          "tool-result"
+        ]
+      }
     },
     "seq_from": {
       "type": "integer",
@@ -2268,25 +2283,6 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
     "time_to": {
       "type": "string",
       "description": "Inclusive timezone-qualified ISO 8601 event-time upper bound."
-    },
-    "event_types": {
-      "type": "array",
-      "description": "Event types to include.",
-      "items": {
-        "type": "string"
-      }
-    },
-    "surfaces": {
-      "type": "array",
-      "description": "Event surfaces to include.",
-      "items": {
-        "type": "string",
-        "enum": [
-          "current",
-          "shadowed",
-          "log-only"
-        ]
-      }
     }
   },
   "required": [
@@ -2324,7 +2320,7 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
 
 ### `session_search`
 
-搜索调用方工作区中的先前会话，并从每个会话返回匹配度最高的事件。
+搜索调用方工作区中先前会话的标题、提示、回复、思考内容与工具活动，并从每个会话返回一个代表性匹配。
 
 ```json
 {
@@ -2332,7 +2328,7 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
   "properties": {
     "query": {
       "type": "string",
-      "description": "Literal full-text query over prior session history."
+      "description": "Full-text query over prior session history. Every word must appear in the text, ignoring case; quote words to match them as one phrase."
     },
     "session_ids": {
       "type": "array",
@@ -2360,14 +2356,18 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
       "type": "boolean",
       "description": "Include sessions with no parent in the parent filter."
     },
-    "availability": {
+    "fields": {
       "type": "array",
-      "description": "Require at least one selected source availability.",
+      "description": "Fields to search: session titles, user prompts, assistant responses, assistant thinking, tool calls, or tool results. Omit for the default fields. A field this deployment does not index is skipped; asking only for unindexed fields is an error that lists the indexed ones.",
       "items": {
         "type": "string",
         "enum": [
-          "live",
-          "persisted"
+          "title",
+          "prompt",
+          "response",
+          "thinking",
+          "tool-call",
+          "tool-result"
         ]
       }
     },
@@ -2386,25 +2386,6 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
     "event_time_to": {
       "type": "string",
       "description": "Inclusive timezone-qualified ISO 8601 event-time upper bound."
-    },
-    "event_types": {
-      "type": "array",
-      "description": "Event types to include.",
-      "items": {
-        "type": "string"
-      }
-    },
-    "event_surfaces": {
-      "type": "array",
-      "description": "Event surfaces to include.",
-      "items": {
-        "type": "string",
-        "enum": [
-          "current",
-          "shadowed",
-          "log-only"
-        ]
-      }
     }
   },
   "required": [
@@ -2433,7 +2414,7 @@ lsp 工具将提供方选择和语言服务器子进程置于 ctx.lsp 之后，�
 
 来源：[`packages/experimental/tool-session-query/src/index.ts`](../packages/experimental/tool-session-query/src/index.ts)
 
-这 5 个只读工具会隐藏提供方游标，并根据不可变的调用 agent 会话为每个结果授权。该包需要选择启用；需要强制截止时间或限制行内输出的组合还会挂载通用超时或 spill 策略。
+两个搜索工具调用 ctx.sessionSearch，三个追踪与读取工具调用 ctx.sessionQuery；这 5 个工具都根据不可变的调用 agent 会话为每个结果授权。该包需要选择启用；需要强制截止时间或限制行内输出的组合还会挂载通用超时或 spill 策略。
 
 <a id="deepseek-aidsh-experimental-tool-subagent-oar"></a>
 
@@ -2565,7 +2546,7 @@ subagent_oar 工具在为外部提供方配置的别名之间选择。本目录�
 
 ### `list_agents`
 
-List your entire subagent tree: the root agent and all reachable continuable descendants, including yourself. Shared capacity reports running/limit; do not spawn more agents when capacity is limited. When a cumulative cap is configured, the report also carries your own budget: created counts every child you admitted in this process — settled and failed ones stay counted, because settling returns no budget — and totalLimit is the configured cap. A loaded member's row carries its own created count, so you can see how much of a collaborator's budget is already spent. When created reaches totalLimit you cannot delegate again until the process restarts; ask the user instead of retrying. Each row carries a name, a status, an optional description, and — for members loaded in this process — live progress: elapsed turn time, the current or latest turn number, whether a step is still running, total tokens spent, and messages queued for its next step. A row's description is the label fixed when that agent was created — its standing role, not its current task, which lives in the conversation you send it. A descendant's name is its path from the root, such as reviewer/checker. running means it is working; inactive means no turn is executing; neither indicates task completion, success, or failure. Rows without progress numbers are not loaded, so their progress is unknown rather than zero; reading it would restore an idle conversation, which this call deliberately does not do. corrupt, unsupported, or unavailable means this row's own descendants could not be read; the row itself is still a member you can message. You can message any other agent in the subagent tree. While you remain active, you will be notified when a direct child finishes, so do not poll for completion; call this when you must decide what to do next and need to know who is still working, how long they have been at it, or whether they are stuck. Use send_message to continue the conversation.
+列出整棵 subagent 树：根代理和所有可达的可继续后代，包括调用方自身。共享容量报告 running/limit；容量受限时不要再创建代理。created/totalLimit 统计你的直属席位；treeCreated/treeLimit 统计除根以外的全部后代席位。席位发布后即使已结束或失败也保持占用；已持久化的目录条目在重启后仍计入。达到任一上限时，应使用 send_message 复用兼容的现有代理，而不要再创建新代理。每行包含名称、状态、可选描述，以及——对在本进程内加载的成员——实时进度：本轮已用时间、当前或最近的轮次编号、是否有步骤仍在运行、已消耗的总 token 数、下一步排队中的消息，以及它正在做什么——最新的工具调用、该调用是否仍在运行，以及它自己最近的一行工作说明。行的描述是创建该代理时固定的标签——即其常设角色，而不是它当前的任务；当前任务在发送给它的对话中。后代的名称是其相对根的路径，例如 reviewer/checker。running 表示正在工作；inactive 表示当前没有轮次在执行；两者都不表示任务完成、成功或失败。没有进度数字的行未被加载，因此其进度未知，而不是零；读取它会恢复一个空闲对话，本调用刻意不这样做。corrupt、unsupported 或 unavailable 表示该行自身的后代目录无法读取；该行本身仍是可发送消息的成员。可以向树中任意其他代理发送消息。自身仍在线时，直属子代理结束会收到通知，无需反复查询其状态；当你必须决定下一步做什么，并需要知道谁仍在工作、工作了多久或是否卡住时再调用。使用 send_message 继续对话。
 
 ```json
 {
@@ -2586,7 +2567,22 @@ List your entire subagent tree: the root agent and all reachable continuable des
   "properties": {
     "agent": {
       "type": "string",
-      "description": "The name of another agent in your subagent tree, as shown by list_agents; "parent" is reserved for your direct creator and "lead" for the root."
+      "description": "The name of another agent in your subagent tree, as shown by list_agents; \"parent\" is reserved for your direct creator and \"lead\" for the root."
+    },
+    "isreset": {
+      "oneOf": [
+        {
+          "type": "boolean"
+        },
+        {
+          "type": "integer",
+          "enum": [
+            0,
+            1
+          ]
+        }
+      ],
+      "description": "True or 1 clears previous context of an idle direct child before its next task. Above 35% use reset for unrelated work. For related work compact first or include a full handoff. Omit to continue."
     },
     "message": {
       "type": "string",

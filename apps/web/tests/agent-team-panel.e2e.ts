@@ -1,5 +1,6 @@
 // Keyless assembled-browser coverage for per-Session agent teamwork
 // over the real Host projection frame flow.
+import { readFile } from 'node:fs/promises'
 import { fileURLToPath } from 'node:url'
 import { join } from 'node:path'
 import { homedir } from 'node:os'
@@ -156,6 +157,12 @@ describe('web e2e: agent teamwork panel', () => {
   let page: Page
   let tripwire: ReturnType<typeof watchConsole>
 
+  const createRoot = async (id: string) => {
+    const handle = await scaffold.ctx.agents.create({ sessionId: brandString<SessionId>(id) })
+    onTestFinished(() => handle.dispose())
+    return handle.agent
+  }
+
   beforeAll(async () => {
     scaffold = await launchWebScaffold()
     browser = await chromium.launch()
@@ -286,6 +293,7 @@ describe('web e2e: agent teamwork panel', () => {
       })
       await page.mouse.click(gap.x, gap.y)
       await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('false')
+      await expect.poll(() => toggle.isEnabled()).toBe(true)
       expect(await page.getByRole('tooltip').count()).toBe(0)
       expect(tripwire.pageErrors).toEqual([])
     } finally {
@@ -294,8 +302,9 @@ describe('web e2e: agent teamwork panel', () => {
     }
   })
 
-  it('defaults off and saves a Session selection in the model menu', async () => {
+  it('defaults off and saves the model menu selection for new Sessions', async () => {
     onTestFailed(() => saveFailureShot(page, 'web-e2e-team-mode'))
+    const agent = scaffold.ctx.agents.list()[0]!
     const assertNoSubagentsSection = async (): Promise<void> => {
       expect(await (await showSubagentsSection(page)).isVisible()).toBe(false)
       await dismissSessionPanel(page)
@@ -313,14 +322,17 @@ describe('web e2e: agent teamwork panel', () => {
     expect(await toggle.evaluate(element => element === document.activeElement)).toBe(true)
     await page.keyboard.press('Space')
     await expect.poll(() => toggle.getAttribute('aria-checked')).toBe('true')
+    await expect.poll(() => toggle.isEnabled()).toBe(true)
+    const other = await createRoot('other-team-mode')
+    expect(scaffold.ctx.agentTeams.isEnabled(other)).toBe(true)
+    await scaffold.ctx.agentTeams.setEnabled(other, false)
+    const patch = await readFile(join(scaffold.harnessHome, 'profiles', 'scaffold', 'cordis.patch.yml'), 'utf8')
+    expect(patch).toContain('id: agent-team')
+    expect(patch).toContain('defaultEnabled: true')
     await closeModelMenu(page)
     await assertNoSubagentsSection()
-    const agent = scaffold.ctx.agents.list()[0]!
     expect(scaffold.ctx.commands.list(agent).some(command => command.name === 'team')).toBe(false)
     expect(agent.session.ownEvents().filter(event => event.type === 'command/run' || event.type === 'command/done')).toEqual([])
-    const other = await scaffold.ctx.agents.create({ sessionId: brandString<SessionId>('other-team-mode'), agentOptions: agent.options })
-    expect(scaffold.ctx.agentTeams.isEnabled(other.agent)).toBe(false)
-    await other.dispose()
     const beforeReload = tripwire.warnings.length
     await page.reload({ waitUntil: 'load' })
     await assertNoSubagentsSection()
@@ -339,6 +351,7 @@ describe('web e2e: agent teamwork panel', () => {
       const toggle = page.getByRole('switch', { name: 'Enable agent teamwork', exact: true })
       await toggle.click()
       await expect.poll(() => toggle.getAttribute('aria-checked')).toBe(String(enabled))
+      await expect.poll(() => toggle.isEnabled()).toBe(true)
       await closeModelMenu(page)
       await expect.poll(() => scaffold.ctx.agentTeams.isEnabled(agent)).toBe(enabled)
       await expect.poll(() => input.textContent()).toBe('')
@@ -855,14 +868,21 @@ describe('web e2e: agent teamwork panel', () => {
     await dialog.waitFor({ state: 'hidden' })
     await expect.poll(() => page.getByRole('button', { name: /^Select model/u }).evaluate(element => element === document.activeElement)).toBe(true)
     expect(scaffold.ctx.agentTeams.isEnabled(agent)).toBe(true)
+    const existing = await createRoot('team-after-cancel')
+    expect(scaffold.ctx.agentTeams.isEnabled(existing)).toBe(true)
     await openConfirmation()
     await dialog.getByRole('button', { name: 'Disable', exact: true }).click()
     await dialog.waitFor({ state: 'hidden' })
+    const next = await createRoot('team-after-disable')
+    expect(scaffold.ctx.agentTeams.isEnabled(next)).toBe(false)
+    expect(scaffold.ctx.agentTeams.isEnabled(existing)).toBe(true)
     await expect.poll(() => page.getByRole('button', { name: /^Select model/u }).evaluate(element => element === document.activeElement)).toBe(true)
     await expect.poll(() => scaffold.ctx.agentTeams.isEnabled(agent)).toBe(false)
     await openTeamSettings(page)
-    await page.getByRole('switch', { name: 'Enable agent teamwork', exact: true }).click()
+    const toggle = page.getByRole('switch', { name: 'Enable agent teamwork', exact: true })
+    await toggle.click()
     await expect.poll(() => scaffold.ctx.agentTeams.isEnabled(agent)).toBe(true)
+    await expect.poll(() => toggle.isEnabled()).toBe(true)
     expect(await dialog.count()).toBe(0)
     await closeModelMenu(page)
     expect(agent.session.ownEvents().filter(event => event.type === 'command/run' || event.type === 'command/done')).toEqual([])
@@ -942,6 +962,7 @@ it.each(RECEIPT_LOCALES)('toggles teamwork in $language without command records 
       const toggle = page.getByRole('switch', { name: locale.toggle, exact: true })
       await toggle.click()
       await expect.poll(() => toggle.getAttribute('aria-checked')).toBe(String(enabled))
+      await expect.poll(() => toggle.isEnabled()).toBe(true)
       await expect.poll(() => scaffold.ctx.agentTeams.isEnabled(agent)).toBe(enabled)
       expect(scaffold.ctx.commands.list(agent).some(command => command.name === 'team')).toBe(false)
       expect(commandEvents()).toEqual([])

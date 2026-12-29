@@ -224,7 +224,7 @@ export type SessionPanelPresentation =
 export interface SessionPanelSectionOwnerProps {
   /** Current presentation; sections may lower their density in the overlay. */
   readonly presentation: SessionPanelPresentation
-  /** @deprecated Compatibility callback for sections. Only the title-bar toggle changes visibility. */
+  /** Close the overlay, for example after a control opened another surface; no effect while docked. Compatibility callback for sections. */
   readonly dismissOverlay: () => void
 }
 

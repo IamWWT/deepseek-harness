@@ -20,7 +20,6 @@ import type { SessionId } from '@deepseek-ai/dsh-session'
 import { ROOT_AGENT_NAME } from '@deepseek-ai/dsh-subagent'
 import type { SubagentDescendantListEntry } from '@deepseek-ai/dsh-subagent'
 import { foldTail } from './log-tail.ts'
-import type { LogEvent } from './log-tail.ts'
 
 type ListAgentsStatus = 'running' | 'inactive' | 'corrupt' | 'unsupported' | 'unavailable'
 
@@ -63,6 +62,11 @@ function statusOf(agents: Pick<Context['agents'], 'get'>, id: SessionId): 'runni
   return agents.get(id)?.status === 'running' ? 'running' : 'inactive'
 }
 
+/**
+ * Derive the context-pressure activity from a set of token counts.
+ * @param pressure - projected or pressure tokens and the context window; omitted fields report no activity.
+ * @returns the activity fields, or an empty activity when the window or token usage is unavailable.
+ */
 export function pressureOf(pressure?: { projectedTokens?: number; pressureTokens?: number; contextWindow?: number }): ListAgentsActivity {
   const usedTokens = pressure?.projectedTokens ?? pressure?.pressureTokens
   const contextWindow = pressure?.contextWindow
@@ -94,7 +98,7 @@ async function probeActivity(
     if (agent === undefined) {
       const stored = await ctx.get('sessionPersistence')?.stat(id, { signal })
       if (!stored || stored.header.id !== id) return undefined
-      const cached = await ctx.sessionProjections.getProjectionsFromCache(stored.header, ['contextPressure'])
+      const cached = ctx.sessionProjections.getProjectionsFromCache(stored.header, ['contextPressure'])
       return pressureOf(cached?.values.contextPressure)
     }
     if (query === undefined) return undefined
@@ -129,7 +133,8 @@ async function probeActivity(
       ...pending === undefined || pending === 0 ? {} : { pending },
       ...timing?.lastTurnCompleted === undefined ? {} : { completed: timing.lastTurnCompleted },
       // The log tail answers "doing what", which turn counters alone cannot.
-      ...foldTail(observation.events as readonly LogEvent[]),
+      // oxlint-disable-next-line typescript/no-deprecated -- Existing Session history read; migration deferred.
+      ...foldTail(observation.events),
     }
   } catch (error) {
     if (signal.aborted) throw error
@@ -291,7 +296,7 @@ export function registerListAgents(ctx: Context): ToolDefinition {
             ? ''
             : ` · created ${entry.created}/${value.totalLimit}`
           lines.push(`${entry.name} [${entry.status}]${activity === '' ? '' : ` ${activity}`}${budget}`
-            + `${entry.description === undefined ? '' : ` — ${entry.description}`}`)
+            + (entry.description === undefined ? '' : ` — ${entry.description}`))
         }
         return [{ type: 'text', text: lines.join('\n') }]
       },

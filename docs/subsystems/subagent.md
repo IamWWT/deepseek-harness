@@ -227,6 +227,8 @@ interface SubagentSettledMessageSource {
 ```ts type-equiv
 /** Options for one model-authored message within a subagent tree. */
 interface SubagentSendMessageOptions {
+  /** Replace prior model context when assigning a fresh task to an idle direct child. */
+  readonly isreset?: boolean
   /** Caller cancellation, owning the operation only until inbox acceptance. */
   readonly signal: AbortSignal
 }
@@ -374,10 +376,10 @@ interface SubagentProvider {
   /** The start-time features this provider supports (see {@link SubagentCapabilities}). */
   readonly capabilities: SubagentCapabilities
   /**
-   * Whether the child starts with the parent's completed turns. The subagent manager forks a
-   * {@link SubagentProvider.continuable} provider's child there; a `start()` provider that sets
-   * it gives its child the same history. The model-facing tool derives its wording from it. It
-   * says nothing about tool registration, injected services, or authority inheritance.
+   * Whether the child inherits the parent's history. A {@link SubagentProvider.continuable}
+   * child inherits all events recorded at delegation except the step in progress, if any.
+   * A `start()` provider that sets this flag supplies the history itself.
+   * The flag informs the tool description and grants no tools, services, or authority.
    */
   readonly inheritsParentContext: boolean
   /**

@@ -61,11 +61,11 @@ export function foldTail(events: readonly LogEvent[]): TailActivity {
       }
     }
     if (note === undefined && event.type === 'assistant/message') {
-      const message = data?.message as { content?: readonly { type?: string; text?: unknown }[] } | undefined
+      const message = data?.message as { content?: unknown } | undefined
       const content = message?.content
       if (Array.isArray(content)) {
         for (let block = content.length - 1; block >= 0; block -= 1) {
-          const item = content[block]
+          const item = content[block] as { type?: unknown; text?: unknown } | undefined
           if (item?.type === 'text' && typeof item.text === 'string') {
             note = summarizeNote(item.text)
             if (note !== undefined) break

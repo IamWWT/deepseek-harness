@@ -8,7 +8,6 @@ import type { Context } from '@deepseek-ai/cordis'
 import z from '@deepseek-ai/schemastery'
 import { MAX_TIMER_DELAY_MS } from '@deepseek-ai/dsh-timeout'
 import { defineTool } from '@deepseek-ai/dsh-tools'
-import { resolveSearchIndexBudgetMs } from './budget.ts'
 import { toolInput } from './input.ts'
 import { operations } from './operations.ts'
 import { presentation } from './presentation.ts'
@@ -17,6 +16,7 @@ import { presentation } from './presentation.ts'
 export const name = 'tool-session-query'
 
 /** Capability services required by the model-facing consumer. */
+// `ctx.sessionSearch` is optional: without a search index the two search tools report search unavailable.
 export const inject = ['tools', 'systemPrompt', 'sessionQuery', 'agents']
 
 /** Default maximum number of authorized search hits returned by one call. */
@@ -42,7 +42,6 @@ export const Config: z<Config> = z.object({
 interface ResolvedConfig {
   readonly maxSearchResults: number
   readonly searchTimeoutMs: number
-  readonly searchIndexBudgetMs: number
 }
 
 const TEXT_OUTPUT = {
@@ -68,27 +67,23 @@ export function apply(ctx: Context, config: Config): void {
   ctx.tools.register(defineTool({
     name: 'session_search',
     host: 'independent',
-    description: 'Search prior sessions in the caller workspace and return the strongest matching event from each session.',
+    description: 'Search titles, prompts, responses, thinking, and tool activity of prior sessions in the caller workspace and return one representative match per session.',
     parameters: toolInput.sessionSearchParameters,
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,
-    execute: (args, exec) => operations.executeSessionSearch(
-      ctx,
-      args,
-      exec,
-      resolved.maxSearchResults,
-      resolved.searchIndexBudgetMs,
-    ),
+    isConcurrencySafe: () => true,
+    execute: (args, exec) => operations.executeSessionSearch(ctx, args, exec, resolved.maxSearchResults),
     presentCall: presentation.presentSessionSearchCall,
   }))
 
   ctx.tools.register(defineTool({
     name: 'session_event_search',
     host: 'independent',
-    description: 'Search prior events in one authorized session; the current session excludes the step performing this call.',
+    description: 'Search titles, prompts, responses, thinking, and tool activity in one authorized session; the current session excludes the step performing this call.',
     parameters: toolInput.eventSearchParameters,
     output: TEXT_OUTPUT,
     timeoutMs: resolved.searchTimeoutMs,
+    isConcurrencySafe: () => true,
     execute: (args, exec) => operations.executeEventSearch(ctx, args, exec, resolved.maxSearchResults),
     presentCall: presentation.presentEventSearchCall,
   }))
@@ -146,5 +141,5 @@ function resolveConfig(config: Config): ResolvedConfig {
       `tool-session-query: searchTimeoutMs must be a positive integer no greater than ${MAX_TIMER_DELAY_MS}`,
     )
   }
-  return { maxSearchResults, searchTimeoutMs, searchIndexBudgetMs: resolveSearchIndexBudgetMs(searchTimeoutMs) }
+  return { maxSearchResults, searchTimeoutMs }
 }
